@@ -65,6 +65,17 @@ def parse_test_output(text):
             continue
     return results
 
+def get_app_dir():
+    """程序所在目录。
+
+    PyInstaller 打包成单文件后，__file__ 指向 /tmp/_MEIxxxx 这样的临时解包目录，
+    因此必须用 sys.executable 才能定位到用户实际放置的目录（ech-workers 与配置都在那里）。
+    """
+    if getattr(sys, "frozen", False):
+        return os.path.dirname(os.path.abspath(sys.executable))
+    return os.path.dirname(os.path.abspath(__file__))
+
+
 class ECHWorkerGUI(Gtk.Window):
     def __init__(self):
         Gtk.Window.__init__(self, title="ECH Worker GUI v1.5")
@@ -84,7 +95,12 @@ class ECHWorkerGUI(Gtk.Window):
         self.latency_timer = None
         
         # 配置文件目录 - 程序所在目录
-        self.config_dir = os.path.dirname(os.path.abspath(__file__))
+        self.config_dir = get_app_dir()
+        # 目录不存在时（例如首次运行、或程序放在只读位置前的自检）先创建，避免 os.listdir 抛错
+        try:
+            os.makedirs(self.config_dir, exist_ok=True)
+        except Exception:
+            pass
         self.current_config_name = "默认配置"  # 默认配置名称
         
         # 日志输出控制状态，默认关闭
@@ -260,7 +276,7 @@ class ECHWorkerGUI(Gtk.Window):
         self.config_combo.connect("changed", self.on_config_changed)
         
         # 检查可执行文件是否存在
-        self.executable_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ech-workers")
+        self.executable_path = os.path.join(get_app_dir(), "ech-workers")
         if not os.path.isfile(self.executable_path) or not os.access(self.executable_path, os.X_OK):
             self.status_label.set_text("错误: 找不到可执行文件 ech-workers")
             self.status_label.override_color(Gtk.StateFlags.NORMAL, Gdk.RGBA(1, 0, 0, 1))  # 红色
