@@ -54,7 +54,8 @@ try:
     from PyQt5.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, 
                                   QHBoxLayout, QLabel, QLineEdit, QPushButton, 
                                   QComboBox, QTextEdit, QCheckBox, QGroupBox, 
-                                  QMessageBox, QInputDialog, QSystemTrayIcon, QMenu, QAction)
+                                  QMessageBox, QInputDialog, QSystemTrayIcon, QMenu, QAction,
+                                  QDialog, QDialogButtonBox, QProgressDialog)
     from PyQt5.QtCore import Qt, QThread, pyqtSignal, QSize
     from PyQt5.QtGui import QIcon, QTextCursor, QPixmap, QPainter, QColor, QFont
     HAS_PYQT = True
@@ -91,7 +92,7 @@ except ImportError:
     print("安装命令: pip3 install PyQt5")
     sys.exit(1)
 
-APP_VERSION = "1.4"
+APP_VERSION = "1.5"
 APP_TITLE = f"ECH Workers 客户端 v{APP_VERSION}"
 
 # 中国IP列表文件名（离线版本，放在程序目录）
@@ -372,6 +373,135 @@ class ProcessThread(QThread):
         return None
 
 
+# 测速目标：分别代表「非 CF CDN」与「CF CDN」两种情况
+TEST_SITES = [
+    ("https://myip.ms/", "myip.ms"),
+    ("https://whatismyipaddress.com/", "whatismyipaddress.com"),
+]
+TEST_TIMEOUT_MS = 15000
+
+
+def site_label(url):
+    """把 URL 转成用于展示的简短标签"""
+    for u, label in TEST_SITES:
+        if u == url:
+            return label
+    label = url
+    for prefix in ("https://", "http://"):
+        if label.startswith(prefix):
+            label = label[len(prefix):]
+            break
+    return label.rstrip("/")
+
+
+class ServerTestThread(QThread):
+    """在后台依次测试所有服务器的访问速度（串行，避免互相抢带宽）"""
+
+    progress = pyqtSignal(int, int, str)   # 已完成, 总数, 当前描述
+    failed = pyqtSignal(str)
+    done = pyqtSignal(list)                # [{'name':..., 'sites':[{...}]}]
+
+    def __init__(self, exe_path, servers, parent=None):
+        super().__init__(parent)
+        self.exe_path = exe_path
+        self.servers = servers
+        self._cancelled = False
+
+    def cancel(self):
+        self._cancelled = True
+
+    def _build_cmd(self, cfg):
+        cmd = [self.exe_path, "-test",
+               "-test-urls", ",".join(u for u, _ in TEST_SITES),
+               "-test-timeout", str(TEST_TIMEOUT_MS)]
+        if cfg.get('server'):
+            cmd.extend(["-f", cfg['server']])
+        if cfg.get('token'):
+            cmd.extend(["-token", cfg['token']])
+        if cfg.get('ip'):
+            cmd.extend(["-ip", cfg['ip']])
+        if cfg.get('dns'):
+            cmd.extend(["-dns", cfg['dns']])
+        if cfg.get('ech'):
+            cmd.extend(["-ech", cfg['ech']])
+        return cmd
+
+    @staticmethod
+    def _parse_output(text):
+        """解析行协议：SITE<TAB>url<TAB>ok<TAB>total<TAB>ws<TAB>ms<TAB>status<TAB>err"""
+        results = []
+        for line in text.splitlines():
+            if not line.startswith("SITE\t"):
+                continue
+            parts = line.split("\t", 7)
+            if len(parts) < 8:
+                continue
+            try:
+                results.append({
+                    'url': parts[1],
+                    'ok': parts[2] == '1',
+                    'total_ms': int(parts[3]),
+                    'ws_ms': int(parts[4]),
+                    'ms': int(parts[5]),
+                    'status': int(parts[6]),
+                    'err': parts[7].strip(),
+                })
+            except ValueError:
+                continue
+        return results
+
+    def run(self):
+        results = []
+        total = len(self.servers)
+        for i, cfg in enumerate(self.servers):
+            if self._cancelled:
+                break
+            name = cfg.get('name') or '未命名'
+            self.progress.emit(i, total, name)
+
+            # 没有服务地址的服务器直接标记，不再启动进程
+            if not (cfg.get('server') or '').strip():
+                results.append({
+                    'name': name,
+                    'sites': [{'url': u, 'ok': False, 'total_ms': -1, 'ws_ms': -1,
+                               'ms': -1, 'status': 0, 'err': '未配置服务器地址'}
+                              for u, _ in TEST_SITES],
+                })
+                continue
+
+            try:
+                proc = subprocess.run(
+                    self._build_cmd(cfg),
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    timeout=90,
+                    creationflags=(0x08000000 if sys.platform == 'win32' else 0),
+                )
+                out = proc.stdout.decode('utf-8', errors='replace')
+                sites = self._parse_output(out)
+                if not sites:
+                    err_text = proc.stderr.decode('utf-8', errors='replace').strip()
+                    msg = err_text or '没有返回测试结果（ech-workers 可能不支持 -test，请使用新版）'
+                    sites = [{'url': u, 'ok': False, 'total_ms': -1, 'ws_ms': -1,
+                              'ms': -1, 'status': 0, 'err': msg}
+                             for u, _ in TEST_SITES]
+            except subprocess.TimeoutExpired:
+                sites = [{'url': u, 'ok': False, 'total_ms': -1, 'ws_ms': -1,
+                          'ms': -1, 'status': 0, 'err': '测试超时'}
+                         for u, _ in TEST_SITES]
+            except FileNotFoundError:
+                self.failed.emit('找不到 ech-workers 可执行文件')
+                return
+            except Exception as e:
+                sites = [{'url': u, 'ok': False, 'total_ms': -1, 'ws_ms': -1,
+                          'ms': -1, 'status': 0, 'err': str(e)}
+                         for u, _ in TEST_SITES]
+
+            results.append({'name': name, 'sites': sites})
+
+        self.done.emit(results)
+
+
 class MainWindow(QMainWindow):
     """主窗口"""
     
@@ -486,11 +616,15 @@ class MainWindow(QMainWindow):
         btn_rename.clicked.connect(self.rename_server)
         btn_delete = QPushButton("删除")
         btn_delete.clicked.connect(self.delete_server)
+        btn_test = QPushButton("测试")
+        btn_test.setToolTip("测试所有已保存服务器的访问速度")
+        btn_test.clicked.connect(self.test_all_servers)
         
         server_layout.addWidget(btn_new)
         server_layout.addWidget(btn_save)
         server_layout.addWidget(btn_rename)
         server_layout.addWidget(btn_delete)
+        server_layout.addWidget(btn_test)
         server_layout.addStretch()
         server_group.setLayout(server_layout)
         layout.addWidget(server_group)
@@ -1394,6 +1528,105 @@ class MainWindow(QMainWindow):
                 
                 self.append_log(f"[系统] 已删除服务器: {name}\n")
     
+    def test_all_servers(self):
+        """测试所有已保存服务器的访问速度（只展示结果，不自动切换服务器）"""
+        exe_path = self.process_thread._find_executable() if self.process_thread else None
+        if not exe_path:
+            # 进程线程还没创建时，临时创建一个用于查找路径
+            exe_path = ProcessThread({})._find_executable()
+        if not exe_path:
+            QMessageBox.warning(self, "提示",
+                                "找不到 ech-workers 可执行文件，无法测试。\n"
+                                "请确保它与本程序放在同一目录。")
+            return
+
+        # 先把界面上的最新编辑保存到当前服务器
+        current = self.get_control_values()
+        if current:
+            self.config_manager.update_server(current)
+
+        servers = [dict(s) for s in self.config_manager.servers]
+        if not servers:
+            QMessageBox.information(self, "提示", "没有可测试的服务器")
+            return
+
+        progress = QProgressDialog("正在测试服务器...", "取消", 0, len(servers), self)
+        progress.setWindowTitle("节点测速")
+        progress.setWindowModality(Qt.WindowModal)
+        progress.setMinimumDuration(0)
+        progress.setValue(0)
+
+        worker = ServerTestThread(exe_path, servers, self)
+        self._test_worker = worker  # 防止被垃圾回收
+
+        def on_progress(index, total, name):
+            progress.setLabelText(f"正在测试 {index + 1}/{total}：{name}")
+            progress.setValue(index)
+
+        def on_done(results):
+            progress.setValue(len(servers))
+            progress.close()
+            self._show_test_results(results)
+
+        def on_failed(msg):
+            progress.close()
+            QMessageBox.warning(self, "测试失败", msg)
+
+        worker.progress.connect(on_progress)
+        worker.done.connect(on_done)
+        worker.failed.connect(on_failed)
+        progress.canceled.connect(worker.cancel)
+        worker.start()
+
+    def _show_test_results(self, results):
+        """展示测速结果列表"""
+        def color(ok, total_ms):
+            if not ok or total_ms < 0:
+                return "#F44336"
+            if total_ms < 1000:
+                return "#4CAF50"
+            if total_ms <= 3000:
+                return "#FF9800"
+            return "#F44336"
+
+        def fmt(site):
+            if not site['ok']:
+                err = site.get('err') or '失败'
+                return f'<span style="color:#F44336">失败：{err}</span>'
+            text = (f'合计 <b>{site["total_ms"]}</b> ms'
+                    f'（建连 {site["ws_ms"]} / 访问 {site["ms"]}）')
+            if site.get('status') and site['status'] != 200:
+                text += f'　HTTP {site["status"]}'
+            return f'<span style="color:{color(site["ok"], site["total_ms"])}">{text}</span>'
+
+        parts = ['<div style="font-family:Consolas,Menlo,monospace;font-size:12px">']
+        parts.append(f'<p>共 {len(results)} 个服务器</p>')
+        for item in results:
+            parts.append(f'<p style="margin-top:10px"><b>{item["name"]}</b></p>')
+            for site in item['sites']:
+                label = site_label(site['url'])
+                parts.append(
+                    f'<div style="margin-left:12px">{label}&nbsp;&nbsp;{fmt(site)}</div>')
+        parts.append(
+            '<hr><div style="font-size:11px;color:#666">'
+            '测速由本程序直接发起（不经过系统代理/VPN 回环），'
+            '真实使用时本地会有少量额外开销，但服务器之间的排序不受影响。<br>'
+            '若当前有其它 VPN/代理类应用在运行，测速结果不可比。'
+            '</div></div>')
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle("测速结果")
+        dlg.resize(680, 460)
+        layout = QVBoxLayout(dlg)
+        text = QTextEdit()
+        text.setReadOnly(True)
+        text.setHtml("".join(parts))
+        layout.addWidget(text)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok)
+        buttons.accepted.connect(dlg.accept)
+        layout.addWidget(buttons)
+        dlg.exec_()
+
     def rename_server(self):
         """重命名服务器"""
         server = self.config_manager.get_current_server()

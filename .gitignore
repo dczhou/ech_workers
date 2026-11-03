@@ -7,3 +7,18 @@ ech-workers-android-gui-src/store.properties
 ech-workers-android-gui-src/release.keystore
 ech-workers-android-gui-src/local.properties
 dist/
+
+# Python 与 PyInstaller 产物
+__pycache__/
+*.pyc
+ech-workers-mac-gui-src/build/
+ech-workers-mac-gui-src/dist/
+ech-workers-linux-gui-src/build/
+ech-workers-linux-gui-src/dist/
+
+# 桌面版本地运行/构建产物
+ech-workers-mac-gui-src/ech-workers
+ech-workers-linux-gui-src/ech-workers
+ech-workers-mac-gui-src/go.mod
+ech-workers-mac-gui-src/go.sum
+ech-workers-linux-gui-src/.ech_worker_*.json

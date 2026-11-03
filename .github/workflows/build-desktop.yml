@@ -1,0 +1,254 @@
+name: Release Desktop (Windows / macOS / Linux)
+
+# 打包三个桌面平台的 GUI + Go 核心，并发布到 GitHub Release。
+#
+# 每个包内都同时包含 ech-workers 核心与 GUI，二者必须配套：
+# 新版 GUI 的「测试」按钮依赖 ech-workers 的 -test 模式。
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag（例如 v1.5）'
+        required: true
+        default: 'v1.5'
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    name: Windows (amd64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build ech-workers.exe (Go core)
+        shell: bash
+        run: |
+          mkdir -p dist/windows
+          go build -trimpath -ldflags="-s -w" -o dist/windows/ech-workers.exe .
+          ls -la dist/windows
+
+      - name: Install MinGW
+        run: choco install mingw -y --no-progress
+
+      - name: Build Windows GUI
+        shell: bash
+        run: |
+          cd ech-workers-windows-gui-src
+          windres resource.rc -o resource.o
+          gcc -Wall -Wextra -std=c99 -finput-charset=UTF-8 -fexec-charset=GBK -Os -s \
+            -o ../dist/windows/ECHWorkersGUI.exe resource.o main.c \
+            -luser32 -lkernel32 -lcomctl32 -lgdi32 -mwindows
+          ls -la ../dist/windows
+
+      - name: Write README
+        shell: bash
+        run: |
+          cat > dist/windows/README.txt <<'EOF'
+          ECH Workers Windows 客户端 v1.5
+
+          文件：
+            ECHWorkersGUI.exe  图形界面（双击运行）
+            ech-workers.exe    核心代理程序（由 GUI 自动调用）
+
+          两个文件必须放在同一目录。
+
+          新增：服务器管理区域的「测试」按钮
+            一键测试所有已保存服务器的访问速度，每个服务器分别访问
+            https://myip.ms/（目标站未使用 Cloudflare CDN）
+            https://whatismyipaddress.com/（目标站使用 Cloudflare CDN）
+            结果只做展示，不会自动切换服务器。
+          EOF
+
+      - name: Package
+        shell: bash
+        run: |
+          cd dist/windows
+          powershell Compress-Archive -Path * -DestinationPath ../../ECHWorkers-windows-amd64.zip -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: ECHWorkers-windows-amd64.zip
+          if-no-files-found: error
+
+  macos:
+    name: macOS (${{ matrix.arch }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-14          # Apple Silicon
+            arch: arm64
+          - os: macos-13          # Intel
+            arch: amd64
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      # macOS 版核心来自 ech-workers-mac-gui-src（含 -routing 分流参数，GUI 依赖它）
+      - name: Build ech-workers (Go core)
+        working-directory: ech-workers-mac-gui-src
+        run: |
+          go mod init ech-workers || true
+          go mod tidy
+          go build -trimpath -ldflags="-s -w" -o ../dist/mac/ech-workers .
+          rm -f go.mod go.sum
+          ls -la ../dist/mac
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Build GUI (PyInstaller)
+        working-directory: ech-workers-mac-gui-src
+        run: |
+          python -m pip install --upgrade pip
+          pip install pyinstaller PyQt5 PySocks
+          ICON=""
+          if [ -f app_icon.icns ]; then ICON="--icon=app_icon.icns"; fi
+          pyinstaller --onefile --windowed --name ECHWorkersGUI --hidden-import=PyQt5 \
+            --distpath ../dist/pyi --workpath ../build/pyi $ICON gui.py
+          cp ../dist/pyi/ECHWorkersGUI ../dist/mac/
+
+      - name: Write README
+        run: |
+          cat > dist/mac/README.txt <<'EOF'
+          ECH Workers macOS 客户端 v1.5
+
+          文件：
+            ECHWorkersGUI  图形界面
+            ech-workers    核心代理程序（由 GUI 自动调用）
+
+          首次运行若被 Gatekeeper 拦截，请执行：
+            xattr -dr com.apple.quarantine ./ECHWorkersGUI
+            xattr -dr com.apple.quarantine ./ech-workers
+
+          新增：「服务器管理」区域的「测试」按钮
+            一键测试所有已保存服务器的访问速度（myip.ms 与 whatismyipaddress.com），
+            结果只做展示，不会自动切换服务器。
+          EOF
+
+      - name: Package
+        run: |
+          cd dist/mac
+          chmod +x ech-workers ECHWorkersGUI
+          zip -r ../../ECHWorkers-darwin-${{ matrix.arch }}.zip .
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-${{ matrix.arch }}
+          path: ECHWorkers-darwin-${{ matrix.arch }}.zip
+          if-no-files-found: error
+
+  linux:
+    name: Linux (${{ matrix.arch }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            arch: amd64
+            with_gui: true
+          - os: ubuntu-24.04-arm
+            arch: arm64
+            with_gui: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build ech-workers (Go core)
+        run: |
+          mkdir -p dist/linux
+          CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o dist/linux/ech-workers .
+          ls -la dist/linux
+
+      # 用系统 python3：python3-gi 由 apt 提供，避免现场编译 PyGObject
+      - name: Build GUI (PyInstaller)
+        if: matrix.with_gui
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-gi python3-gi-cairo gir1.2-gtk-3.0 python3-pip
+          python3 -m pip install --break-system-packages --upgrade pip
+          python3 -m pip install --break-system-packages pyinstaller requests
+          ICON=""
+          if [ -f ech-workers-linux-gui-src/app_icon.png ]; then ICON="--icon=ech-workers-linux-gui-src/app_icon.png"; fi
+          python3 -m PyInstaller --onefile --name ECHWorkersGUI --hidden-import=gi \
+            --hidden-import=gi.repository.Gtk --distpath dist/pyi --workpath build/pyi \
+            $ICON ech-workers-linux-gui-src/ech_worker_gui.py
+          cp dist/pyi/ECHWorkersGUI dist/linux/
+
+      - name: Write README
+        run: |
+          cat > dist/linux/README.txt <<'EOF'
+          ECH Workers Linux 客户端 v1.5
+
+          文件：
+            ECHWorkersGUI  图形界面（GTK3）
+            ech-workers    核心代理程序（由 GUI 自动调用）
+
+          两个文件必须放在同一目录。
+
+          新增：顶部配置栏「删除配置」右侧的「测试」按钮
+            一键测试所有已保存配置的访问速度（myip.ms 与 whatismyipaddress.com），
+            结果只做展示，不会自动切换配置。
+          EOF
+
+      - name: Package
+        run: |
+          cd dist/linux
+          chmod +x ech-workers
+          [ -f ECHWorkersGUI ] && chmod +x ECHWorkersGUI
+          tar -czf ../../ECHWorkers-linux-${{ matrix.arch }}.tar.gz .
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-${{ matrix.arch }}
+          path: ECHWorkers-linux-${{ matrix.arch }}.tar.gz
+          if-no-files-found: error
+
+  release:
+    name: Publish Release
+    needs: [windows, macos, linux]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: List assets
+        run: ls -la artifacts
+
+      - name: Create / update release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag }}
+          name: ${{ inputs.tag }} —— 桌面版新增节点测速
+          files: artifacts/*
+          generate_release_notes: true
+          draft: false
+          prerelease: false

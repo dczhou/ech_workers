@@ -21,9 +21,53 @@ sys.stdout = sys.__stdout__
 gi.require_version('Gtk', '3.0')
 from gi.repository import Gtk, Gdk, GLib
 
+# 测速目标：分别代表「非 CF CDN」与「CF CDN」两种情况
+TEST_SITES = [
+    ("https://myip.ms/", "myip.ms"),
+    ("https://whatismyipaddress.com/", "whatismyipaddress.com"),
+]
+TEST_TIMEOUT_MS = 15000
+
+
+def site_label(url):
+    """把 URL 转成用于展示的简短标签"""
+    for u, label in TEST_SITES:
+        if u == url:
+            return label
+    label = url
+    for prefix in ("https://", "http://"):
+        if label.startswith(prefix):
+            label = label[len(prefix):]
+            break
+    return label.rstrip("/")
+
+
+def parse_test_output(text):
+    """解析行协议：SITE<TAB>url<TAB>ok<TAB>total<TAB>ws<TAB>ms<TAB>status<TAB>err"""
+    results = []
+    for line in text.splitlines():
+        if not line.startswith("SITE\t"):
+            continue
+        parts = line.split("\t", 7)
+        if len(parts) < 8:
+            continue
+        try:
+            results.append({
+                'url': parts[1],
+                'ok': parts[2] == '1',
+                'total_ms': int(parts[3]),
+                'ws_ms': int(parts[4]),
+                'ms': int(parts[5]),
+                'status': int(parts[6]),
+                'err': parts[7].strip(),
+            })
+        except ValueError:
+            continue
+    return results
+
 class ECHWorkerGUI(Gtk.Window):
     def __init__(self):
-        Gtk.Window.__init__(self, title="ECH Worker GUI")
+        Gtk.Window.__init__(self, title="ECH Worker GUI v1.5")
         
         # 设置窗口初始大小，不设置最大大小限制，让窗口可以自由伸缩
         self.set_default_size(700, 500)  # 增大初始大小以容纳日志窗口
@@ -72,6 +116,12 @@ class ECHWorkerGUI(Gtk.Window):
         self.delete_config_button = Gtk.Button(label="删除配置")
         self.delete_config_button.connect("clicked", self.on_delete_config_clicked)
         config_box.pack_start(self.delete_config_button, False, False, 0)
+
+        # 测试所有配置的访问速度（在「删除配置」右侧）
+        self.test_button = Gtk.Button(label="测试")
+        self.test_button.set_tooltip_text("测试所有已保存配置的访问速度")
+        self.test_button.connect("clicked", self.on_test_clicked)
+        config_box.pack_start(self.test_button, False, False, 0)
         
         # 创建内容框
         content_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=15)
@@ -380,6 +430,201 @@ class ECHWorkerGUI(Gtk.Window):
         
         dialog.destroy()
     
+    # ==================== 节点测速 ====================
+
+    def list_config_names(self):
+        """列出所有已保存的配置文件名（与下拉框顺序一致）"""
+        names = []
+        try:
+            for filename in os.listdir(self.config_dir):
+                if (filename.startswith(".ech_worker_") and filename.endswith(".json")
+                        and filename != ".ech_worker_config.json"):
+                    name = filename[len(".ech_worker_"):-len(".json")].strip()
+                    if name:
+                        names.append(name)
+            names.sort()
+        except Exception as e:
+            self.append_log(f"读取配置列表失败: {str(e)}")
+        return names
+
+    def load_config_values(self, config_name):
+        """读取指定配置文件的字段（不影响界面）"""
+        values = {}
+        config_file = self.get_config_file_path(config_name)
+        try:
+            if os.path.exists(config_file):
+                with open(config_file, "r", encoding="utf-8") as f:
+                    values = json.load(f) or {}
+        except Exception as e:
+            self.append_log(f"读取配置 '{config_name}' 失败: {str(e)}")
+        return values
+
+    def build_test_cmd(self, cfg):
+        """组装 ech-workers -test 命令行"""
+        cmd = [self.executable_path, "-test",
+               "-test-urls", ",".join(u for u, _ in TEST_SITES),
+               "-test-timeout", str(TEST_TIMEOUT_MS)]
+        for key in ("f", "ip", "token", "dns", "ech"):
+            value = (cfg.get(key) or "").strip()
+            if value:
+                cmd.extend([f"-{key}", value])
+        return cmd
+
+    def run_one_config_test(self, cfg):
+        """测试单个配置，返回 [站点结果]；任何异常都折算为失败项"""
+        fallback = lambda msg: [
+            {'url': u, 'ok': False, 'total_ms': -1, 'ws_ms': -1,
+             'ms': -1, 'status': 0, 'err': msg}
+            for u, _ in TEST_SITES
+        ]
+        if not (cfg.get("f") or "").strip():
+            return fallback("未配置服务器地址")
+        try:
+            proc = subprocess.run(
+                self.build_test_cmd(cfg),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=90,
+            )
+            out = proc.stdout.decode("utf-8", errors="replace")
+            sites = parse_test_output(out)
+            if not sites:
+                err_text = proc.stderr.decode("utf-8", errors="replace").strip()
+                return fallback(err_text or "没有返回测试结果（ech-workers 可能不支持 -test，请使用新版）")
+            return sites
+        except subprocess.TimeoutExpired:
+            return fallback("测试超时")
+        except FileNotFoundError:
+            return fallback("找不到 ech-workers 可执行文件")
+        except Exception as e:
+            return fallback(str(e))
+
+    def on_test_clicked(self, widget):
+        """依次测试所有已保存配置（后台线程，串行执行）"""
+        if getattr(self, "_testing", False):
+            return
+        if not os.path.exists(self.executable_path):
+            self.append_log("错误: 找不到可执行文件 ech-workers")
+            self.show_message("找不到 ech-workers 可执行文件，无法测试。\n请确保它与本程序放在同一目录。")
+            return
+
+        # 先把界面上的最新编辑写回当前配置
+        self.save_config(self.current_config_name)
+
+        names = self.list_config_names()
+        if not names:
+            self.show_message("没有可测试的配置")
+            return
+
+        self._testing = True
+        self.test_button.set_sensitive(False)
+
+        # 进度对话框
+        dialog = Gtk.Dialog(title="节点测速", transient_for=self, flags=0)
+        dialog.set_default_size(360, 110)
+        dialog.set_modal(True)
+        dialog.add_button("取消", Gtk.ResponseType.CANCEL)
+        box = dialog.get_content_area()
+        label = Gtk.Label(label=f"正在测试 1/{len(names)}…")
+        label.set_margin_top(12)
+        label.set_margin_bottom(12)
+        box.add(label)
+        dialog.show_all()
+
+        result_holder = {"cancel": False, "results": []}
+
+        def on_response(dlg, resp):
+            result_holder["cancel"] = True
+        dialog.connect("response", on_response)
+
+        def work():
+            total = len(names)
+            for index, name in enumerate(names):
+                if result_holder["cancel"]:
+                    break
+                GLib.idle_add(label.set_text, f"正在测试 {index + 1}/{total}：{name}")
+                cfg = self.load_config_values(name)
+                sites = self.run_one_config_test(cfg)
+                result_holder["results"].append({"name": name, "sites": sites})
+            GLib.idle_add(finish)
+
+        def finish():
+            self._testing = False
+            self.test_button.set_sensitive(True)
+            dialog.destroy()
+            self.show_test_results(result_holder["results"])
+            return False
+
+        thread = threading.Thread(target=work)
+        thread.daemon = True
+        thread.start()
+
+    def show_message(self, text):
+        """简单的信息提示框"""
+        dialog = Gtk.MessageDialog(
+            transient_for=self, flags=0,
+            message_type=Gtk.MessageType.INFO,
+            buttons=Gtk.ButtonsType.OK, text=text)
+        dialog.run()
+        dialog.destroy()
+
+    def show_test_results(self, results):
+        """展示测速结果列表（只展示，不自动切换配置）"""
+        def color(ok, total_ms):
+            if not ok or total_ms < 0:
+                return "#F44336"
+            if total_ms < 1000:
+                return "#4CAF50"
+            if total_ms <= 3000:
+                return "#FF9800"
+            return "#F44336"
+
+        dialog = Gtk.Dialog(title="测速结果", transient_for=self, flags=0)
+        dialog.set_default_size(680, 460)
+        dialog.add_button("确定", Gtk.ResponseType.OK)
+
+        box = dialog.get_content_area()
+        text_view = Gtk.TextView()
+        text_view.set_editable(False)
+        text_view.set_cursor_visible(False)
+        text_view.set_monospace(True)
+        buffer = text_view.get_buffer()
+
+        buffer.insert(buffer.get_end_iter(), f"共 {len(results)} 个配置\n")
+
+        for item in results:
+            buffer.insert(buffer.get_end_iter(), "\n")
+            buffer.insert(buffer.get_end_iter(), f"{item['name']}\n")
+            for site in item["sites"]:
+                label = site_label(site["url"])
+                if not site["ok"]:
+                    err = site.get("err") or "失败"
+                    line = f"  {label:<22}失败：{err}\n"
+                    tag_color = color(False, -1)
+                else:
+                    line = (f"  {label:<22}合计 {site['total_ms']} ms"
+                            f"（建连 {site['ws_ms']} / 访问 {site['ms']}）")
+                    if site.get("status") and site["status"] != 200:
+                        line += f"　HTTP {site['status']}"
+                    line += "\n"
+                    tag_color = color(site["ok"], site["total_ms"])
+
+                # 用 insert_with_tags 一次性插入并着色，避免迭代器失效警告
+                tag = buffer.create_tag(None, foreground=tag_color)
+                buffer.insert_with_tags(buffer.get_end_iter(), line, tag)
+
+        buffer.insert(buffer.get_end_iter(),
+                      "\n测速由本程序直接发起（不经过系统代理/VPN 回环），真实使用时本地会有少量额外开销，"
+                      "但配置之间的排序不受影响。\n若当前有其它 VPN/代理类应用在运行，测速结果不可比。\n")
+
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+        scroll.add(text_view)
+        box.pack_start(scroll, True, True, 0)
+        dialog.show_all()
+        dialog.run()
+        dialog.destroy()
+
     def on_log_switch_toggled(self, switch, gparam):
         """当日志开关切换时调用"""
         self.log_output_enabled = switch.get_active()

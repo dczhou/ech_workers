@@ -35,3 +35,28 @@ Worker 直连目标失败时改用该 IP 回退连接，链路为
 
 支持情况：命令行客户端（`-pyip`）、`_worker.js`、Android 客户端（已支持，见
 [ech-workers-android-gui-src/README.md](ech-workers-android-gui-src/README.md)）。
+
+## 节点测速（桌面版 GUI）
+
+Windows / macOS / Linux 三个 GUI 的「服务器管理」控件组内、「删除」按钮右侧都有 **测试** 按钮：
+一键依次测试**所有已保存的服务器/配置**，每个节点分别访问
+
+| 目标站点 | 代表场景 |
+| --- | --- |
+| `https://myip.ms/` | 目标站点**未使用** Cloudflare CDN |
+| `https://whatismyipaddress.com/` | 目标站点**使用** Cloudflare CDN |
+
+结果显示 `合计 1234 ms（建连 456 / 访问 778）`（建连 = WSS+TLS1.3+ECH 握手，访问 = 到响应头的 TTFB）。
+测速串行执行、可取消，不启动代理也不占用监听端口，因此代理运行期间同样可以测；
+测完**只展示结果**，不会自动切换节点。
+
+实现上由 GUI 调用 `ech-workers -test` 子进程并解析行协议输出，与真实使用同一条链路：
+
+```
+ECH<TAB><ech_ms>
+SITE<TAB><url><TAB><ok><TAB><total_ms><TAB><ws_ms><TAB><ms><TAB><status><TAB><err>
+```
+
+> 命令行也可直接使用：`ech-workers -f 域名:443 -test -test-urls "https://myip.ms/,https://whatismyipaddress.com/"`
+>
+> 注意：`-pyip`（反代 IP）目前只有命令行与 Android 客户端支持，桌面 GUI 尚无该设置项。

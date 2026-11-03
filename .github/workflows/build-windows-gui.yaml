@@ -1,17 +1,16 @@
 name: Release Windows GUI
 
+# 仅构建 Windows 单平台包（Windows GUI + Go 核心）。
+# 三平台统一发布会走 build-desktop.yml，这里保留用于单独出 Windows 包。
+
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release tag（例如 v1.5.0 或 nightly-20251201）'
+        description: 'Release tag（例如 v1.5）'
         required: true
         type: string
 
-  release:
-    types: [published]
-
-# Release 需要写权限
 permissions:
   contents: write
 
@@ -19,26 +18,46 @@ jobs:
   build-and-release:
     runs-on: windows-latest
     steps:
-      # 1. 检出代码
-      - name: Checkout repository
+      - name: Checkout
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: Install MinGW (gcc)
-        run: choco install mingw -y
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
 
-      # 3. 编译资源文件 + 主程序
+      # 「测试」按钮依赖 ech-workers 的 -test 模式，必须与 GUI 一同打包
+      - name: Build ech-workers.exe (Go core)
+        shell: bash
+        run: |
+          mkdir -p dist/win
+          go build -trimpath -ldflags="-s -w" -o dist/win/ech-workers.exe .
+
+      - name: Install MinGW (gcc)
+        run: choco install mingw -y --no-progress
+
       - name: Build Windows GUI executable
+        shell: bash
         run: |
           cd ech-workers-windows-gui-src
           windres resource.rc -o resource.o
-          gcc -Wall -Wextra -std=c99 -finput-charset=UTF-8 -fexec-charset=GBK -Os -s -o ech-workers-windows-gui.exe resource.o main.c -luser32 -lkernel32 -lcomctl32 -lgdi32 -mwindows
+          gcc -Wall -Wextra -std=c99 -finput-charset=UTF-8 -fexec-charset=GBK -Os -s \
+            -o ../dist/win/ECHWorkersGUI.exe resource.o main.c \
+            -luser32 -lkernel32 -lcomctl32 -lgdi32 -mwindows
+
+      - name: Package
+        shell: bash
+        run: |
+          cd dist/win
+          powershell Compress-Archive -Path * -DestinationPath ../../ECHWorkers-windows-amd64.zip -Force
 
       - name: Upload assets
         uses: softprops/action-gh-release@v2
         with:
-          files: ech-workers-windows-gui-src/ech-workers-windows-gui.exe
+          files: ECHWorkers-windows-amd64.zip
           tag_name: ${{ inputs.version }}
           prerelease: false
         env:

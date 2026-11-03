@@ -1,8 +1,8 @@
 name: Release All Platforms
 
 on:
-  release:
-    types: [published]
+  # 只做手动触发：桌面 GUI 的完整发布由 build-desktop.yml 负责，
+  # 避免每发一次 Release 就自动跑一遍重量级全平台 CLI 构建。
   workflow_dispatch:
     inputs:
       version:

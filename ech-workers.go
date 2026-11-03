@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -57,6 +58,11 @@ func init() {
 
 func main() {
 	flag.Parse()
+
+	// 测试模式：测速后退出，不启动代理（供桌面 GUI 的「测试」按钮调用）
+	if testMode {
+		os.Exit(runTestMode())
+	}
 
 	if serverAddr == "" {
 		log.Fatal("必须指定服务端地址 -f\n\n示例:\n  ./client -l 127.0.0.1:1080 -f your-worker.workers.dev:443 -token your-token")

@@ -15,7 +15,7 @@
 typedef BOOL (WINAPI *SetProcessDPIAwareFunc)(void);
 
 // 版本信息
-#define APP_VERSION "1.0"
+#define APP_VERSION "1.5"
 #define APP_TITLE "ECH Workers 客户端 v" APP_VERSION
 
 // 缓冲区大小定义
@@ -30,6 +30,7 @@ typedef BOOL (WINAPI *SetProcessDPIAwareFunc)(void);
 // 消息定义
 #define WM_TRAYICON (WM_USER + 1)
 #define WM_APPEND_LOG (WM_USER + 2) 
+#define WM_SHOW_TEST_RESULT (WM_USER + 3)
 
 // 托盘菜单ID
 #define ID_TRAY_ICON 9001
@@ -71,12 +72,17 @@ int Scale(int x) {
 #define ID_CLEAR_LOG_BTN    1015
 #define ID_LOG_EDIT         1016
 #define ID_AUTOSTART_CHECK  1018
+#define ID_SERVER_TEST      1019
+#define ID_TEST_RESULT_EDIT 2020
+#define ID_TEST_RESULT_OK   2021
 
 // 全局变量
 HWND hMainWindow;
 HWND hServerCombo;
 HWND hServerEdit, hListenEdit, hTokenEdit, hIpEdit, hDnsEdit, hEchEdit;
 HWND hStartBtn, hStopBtn, hLogEdit;
+HWND hTestBtn = NULL;
+volatile BOOL g_testing = FALSE;
 HWND hAutoStartCheck;
 PROCESS_INFORMATION processInfo;
 HANDLE hLogPipe = NULL;
@@ -143,6 +149,10 @@ void DeleteCurrentServer();
 void RenameCurrentServer();
 ServerConfig* GetCurrentServer();
 BOOL ShowInputDialog(HWND parent, const char* title, const char* prompt, char* buffer, int bufferSize);
+void TestAllServers();
+DWORD WINAPI TestAllServersThread(LPVOID lpParam);
+void ShowTestResultDialog(const char* text);
+LRESULT CALLBACK TestResultDialogProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam);
 
 // 开机启动相关函数
 BOOL IsRunAsAdministrator();
@@ -221,6 +231,16 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     wcInput.hCursor = LoadCursor(NULL, IDC_ARROW);
     wcInput.hIcon = LoadIcon(NULL, IDI_APPLICATION);
     RegisterClass(&wcInput);
+
+    // 注册测速结果对话框窗口类
+    WNDCLASS wcTest = {0};
+    wcTest.lpfnWndProc = TestResultDialogProc;
+    wcTest.hInstance = hInstance;
+    wcTest.lpszClassName = "TestResultDialog";
+    wcTest.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+    wcTest.hCursor = LoadCursor(NULL, IDC_ARROW);
+    wcTest.hIcon = LoadIcon(NULL, IDI_APPLICATION);
+    RegisterClass(&wcTest);
 
     int winWidth = Scale(900);
     int winHeight = Scale(750);
@@ -598,6 +618,17 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
             break;
         }
 
+        case WM_SHOW_TEST_RESULT: {
+            char* resultText = (char*)lParam;
+            g_testing = FALSE;
+            if (hTestBtn) EnableWindow(hTestBtn, TRUE);
+            if (resultText) {
+                ShowTestResultDialog(resultText);
+                free(resultText);
+            }
+            break;
+        }
+
         case WM_CTLCOLORSTATIC: {
             HDC hdcStatic = (HDC)wParam;
             HWND hCtrl = (HWND)lParam;
@@ -695,6 +726,10 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
                     } else {
                         MessageBox(hwnd, "请先停止当前连接", "提示", MB_OK | MB_ICONWARNING);
                     }
+                    break;
+
+                case ID_SERVER_TEST:
+                    TestAllServers();
                     break;
 
                 case ID_START_BTN:
@@ -804,6 +839,11 @@ void CreateControls(HWND hwnd) {
     HWND hBtnDelete = CreateWindow("BUTTON", "删除", WS_VISIBLE | WS_CHILD | BS_PUSHBUTTON,
         btnX + (btnW + btnGap) * 2, innerY, btnW, btnH, hwnd, (HMENU)ID_SERVER_DELETE, NULL, NULL);
     SendMessage(hBtnDelete, WM_SETFONT, (WPARAM)hFontUI, TRUE);
+
+    // 测试所有服务器的访问速度（在「删除」右侧）
+    hTestBtn = CreateWindow("BUTTON", "测试", WS_VISIBLE | WS_CHILD | WS_TABSTOP | BS_PUSHBUTTON,
+        btnX + (btnW + btnGap) * 3, innerY, btnW, btnH, hwnd, (HMENU)ID_SERVER_TEST, NULL, NULL);
+    SendMessage(hTestBtn, WM_SETFONT, (WPARAM)hFontUI, TRUE);
 
     curY += serverMgrH + Scale(15);
 
@@ -1301,4 +1341,365 @@ void LoadConfig() {
     if (currentServerIndex < 0 || currentServerIndex >= serverCount) {
         currentServerIndex = 0;
     }
+}
+// ==================== 节点测速 ====================
+// 说明：测试通过「以 -test 参数启动 ech-workers.exe 子进程」实现，
+//       与真实使用同一条链路（WSS + TLS1.3 + ECH → Worker → CONNECT → 目标站点），
+//       不占用代理端口，也不影响正在运行的代理进程。
+//       输出行协议（制表符分隔）：
+//         ECH<TAB><ech_ms>
+//         SITE<TAB><url><TAB><ok><TAB><total_ms><TAB><ws_ms><TAB><ms><TAB><status><TAB><err>
+
+#define TEST_SITE_LABEL_W 22
+
+// 把 Go 进程输出的 UTF-8 转成当前 ANSI 代码页（GBK），与日志处理保持一致
+static void Utf8ToAnsi(const char* src, char* dst, int dstSize) {
+    if (dstSize <= 0) return;
+    dst[0] = 0;
+    if (!src) return;
+
+    int wLen = MultiByteToWideChar(CP_UTF8, 0, src, -1, NULL, 0);
+    if (wLen > 0) {
+        WCHAR* wBuf = (WCHAR*)malloc(wLen * sizeof(WCHAR));
+        if (wBuf) {
+            MultiByteToWideChar(CP_UTF8, 0, src, -1, wBuf, wLen);
+            WideCharToMultiByte(CP_ACP, 0, wBuf, -1, dst, dstSize, NULL, NULL);
+            free(wBuf);
+            return;
+        }
+    }
+    // 转换失败时原样拷贝（截断）
+    strncpy(dst, src, dstSize - 1);
+    dst[dstSize - 1] = 0;
+}
+
+// 站点显示名（去掉协议与末尾斜杠，便于对齐）
+static void TestSiteLabel(const char* url, char* out, int outSize) {
+    const char* p = url;
+    if (strncmp(p, "https://", 8) == 0) p += 8;
+    else if (strncmp(p, "http://", 7) == 0) p += 7;
+    strncpy(out, p, outSize - 1);
+    out[outSize - 1] = 0;
+    size_t len = strlen(out);
+    while (len > 0 && (out[len - 1] == '/' || out[len - 1] == ' ')) {
+        out[--len] = 0;
+    }
+}
+
+// 解析一行 SITE 记录并格式化为展示文本。
+// 行格式：SITE<TAB>url<TAB>ok<TAB>total_ms<TAB>ws_ms<TAB>ms<TAB>status<TAB>err
+// 返回 0 表示解析成功。
+static int FormatSiteLine(char* line, char* out, int outSize) {
+    if (!line || !out || outSize <= 0) return -1;
+    out[0] = 0;
+
+    // 拆成最多 8 个字段；err 是最后一段，可能含空格
+    char* fields[8] = {0};
+    int nf = 0;
+    char* cur = line;
+    while (nf < 7) {
+        fields[nf++] = cur;
+        char* tab = strchr(cur, '\t');
+        if (!tab) break;
+        *tab = 0;
+        cur = tab + 1;
+    }
+    if (nf == 7) fields[7] = cur;
+    if (nf < 7) return -1;
+
+    const char* url = fields[1];
+    int ok = atoi(fields[2]);
+    long totalMs = atol(fields[3]);
+    long wsMs = atol(fields[4]);
+    long ms = atol(fields[5]);
+    int status = atoi(fields[6]);
+    const char* err = fields[7] ? fields[7] : "";
+
+    char label[128];
+    TestSiteLabel(url, label, sizeof(label));
+
+    if (ok) {
+        snprintf(out, outSize, "  %-*s  合计 %ld ms（建连 %ld / 访问 %ld）",
+                 TEST_SITE_LABEL_W, label, totalMs, wsMs, ms);
+        if (status != 200) {
+            size_t len = strlen(out);
+            snprintf(out + len, outSize - len, "（HTTP %d）", status);
+        }
+    } else {
+        snprintf(out, outSize, "  %-*s  失败: %s",
+                 TEST_SITE_LABEL_W, label, err[0] ? err : "未知错误");
+    }
+    size_t len = strlen(out);
+    snprintf(out + len, outSize - len, "\r\n");
+    return 0;
+}
+
+// 启动 ech-workers.exe -test 并解析其输出；返回 0 表示成功拿到结果
+static int RunTestForServer(const ServerConfig* cfg, char* report, int reportSize) {
+    char exePath[MAX_PATH];
+    snprintf(exePath, sizeof(exePath), "%sech-workers.exe", g_exeDir);
+    if (GetFileAttributes(exePath) == INVALID_FILE_ATTRIBUTES) {
+        snprintf(report, reportSize, "  未找到 ech-workers.exe，无法测试\r\n");
+        return -1;
+    }
+
+    char cmdLine[MAX_CMD_LEN];
+    snprintf(cmdLine, sizeof(cmdLine), "\"%s\" -test", exePath);
+    #define TEST_APPEND_ARG(flag, val) if (strlen(val) > 0) { strcat(cmdLine, " " flag " \""); strcat(cmdLine, val); strcat(cmdLine, "\""); }
+    TEST_APPEND_ARG("-f", cfg->server);
+    TEST_APPEND_ARG("-token", cfg->token);
+    TEST_APPEND_ARG("-ip", cfg->ip);
+    TEST_APPEND_ARG("-dns", cfg->dns);
+    TEST_APPEND_ARG("-ech", cfg->ech);
+    #undef TEST_APPEND_ARG
+
+    SECURITY_ATTRIBUTES sa = { sizeof(SECURITY_ATTRIBUTES), NULL, TRUE };
+    HANDLE hRead = NULL, hWrite = NULL;
+    if (!CreatePipe(&hRead, &hWrite, &sa, 0)) {
+        snprintf(report, reportSize, "  无法创建管道\r\n");
+        return -1;
+    }
+    SetHandleInformation(hRead, HANDLE_FLAG_INHERIT, 0);
+
+    STARTUPINFO si = {0};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+    si.hStdOutput = hWrite;
+    si.hStdError = hWrite;
+    si.wShowWindow = SW_HIDE;
+
+    PROCESS_INFORMATION pi = {0};
+    BOOL started = CreateProcess(NULL, cmdLine, NULL, NULL, TRUE, CREATE_NO_WINDOW,
+                                 NULL, g_exeDir, &si, &pi);
+    CloseHandle(hWrite);
+
+    if (!started) {
+        CloseHandle(hRead);
+        snprintf(report, reportSize, "  启动失败，错误代码: %lu\r\n", (unsigned long)GetLastError());
+        return -1;
+    }
+
+    // 读取全部输出（-test 模式输出量很小，且有内部超时，正常会在 30 秒内结束）
+    static char raw[65536];
+    int rawLen = 0;
+    DWORD got = 0;
+    while (rawLen < (int)sizeof(raw) - 1 &&
+           ReadFile(hRead, raw + rawLen, (DWORD)(sizeof(raw) - 1 - rawLen), &got, NULL) && got > 0) {
+        rawLen += (int)got;
+    }
+    raw[rawLen] = 0;
+
+    WaitForSingleObject(pi.hProcess, 120000);
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+    CloseHandle(hRead);
+
+    char* ansi = (char*)malloc((size_t)rawLen * 3 + 16);
+    if (!ansi) {
+        if (reportSize > 0) report[0] = 0;
+        return -1;
+    }
+    Utf8ToAnsi(raw, ansi, rawLen * 3 + 16);
+
+    int used = 0;
+    int siteCount = 0;
+    char* line = strtok(ansi, "\r\n");
+    while (line && used < reportSize - 1) {
+        if (strncmp(line, "SITE\t", 5) == 0) {
+            char formatted[1024];
+            if (FormatSiteLine(line, formatted, sizeof(formatted)) == 0) {
+                used += snprintf(report + used, reportSize - used, "%s", formatted);
+                siteCount++;
+            }
+        }
+        line = strtok(NULL, "\r\n");
+    }
+
+    free(ansi);
+
+    if (siteCount == 0) {
+        snprintf(report, reportSize, "  没有返回测试结果（ech-workers.exe 可能不支持 -test，请使用新版）\r\n");
+        return -1;
+    }
+    return 0;
+}
+
+typedef struct {
+    int count;
+    ServerConfig* items;
+} TestJob;
+
+DWORD WINAPI TestAllServersThread(LPVOID lpParam) {
+    TestJob* job = (TestJob*)lpParam;
+    int reportSize = 8192 + job->count * 2048;
+    char* report = (char*)malloc(reportSize);
+    if (!report) {
+        if (job->items) free(job->items);
+        free(job);
+        return 0;
+    }
+    report[0] = 0;
+    int used = 0;
+
+    DWORD startTick = GetTickCount();
+    for (int i = 0; i < job->count; i++) {
+        if (used >= reportSize - 4096) break;
+
+        char one[8192];
+        one[0] = 0;
+        RunTestForServer(&job->items[i], one, sizeof(one));
+
+        used += snprintf(report + used, reportSize - used, "【%s】\r\n%s\r\n",
+                         job->items[i].name, one);
+
+        char progress[512];
+        snprintf(progress, sizeof(progress), "[测试] 已完成 %d/%d: %s\r\n", i + 1, job->count, job->items[i].name);
+        AppendLogAsync(progress);
+    }
+
+    DWORD elapsed = (GetTickCount() - startTick) / 1000;
+    char header[256];
+    snprintf(header, sizeof(header), "共 %d 个服务器，用时 %lu 秒\r\n\r\n", job->count, (unsigned long)elapsed);
+
+    int totalSize = (int)strlen(header) + used + 512;
+    char* finalReport = (char*)malloc(totalSize);
+    if (finalReport) {
+        snprintf(finalReport, totalSize, "%s%s", header, report);
+        if (!PostMessage(hMainWindow, WM_SHOW_TEST_RESULT, 0, (LPARAM)finalReport)) {
+            free(finalReport);
+        }
+    }
+
+    free(report);
+    if (job->items) free(job->items);
+    free(job);
+    return 0;
+}
+
+void TestAllServers() {
+    if (g_testing) return;
+
+    // 保存当前编辑内容，保证测试的是界面上看到的最新配置
+    GetControlValues();
+    SaveConfig();
+
+    if (serverCount <= 0) {
+        MessageBox(hMainWindow, "没有可测试的服务器", "提示", MB_OK | MB_ICONWARNING);
+        return;
+    }
+
+    TestJob* job = (TestJob*)malloc(sizeof(TestJob));
+    if (!job) return;
+    job->count = serverCount;
+    job->items = (ServerConfig*)malloc(sizeof(ServerConfig) * serverCount);
+    if (!job->items) {
+        free(job);
+        return;
+    }
+    memcpy(job->items, servers, sizeof(ServerConfig) * serverCount);
+
+    g_testing = TRUE;
+    if (hTestBtn) EnableWindow(hTestBtn, FALSE);
+
+    char logMsg[256];
+    snprintf(logMsg, sizeof(logMsg), "[测试] 开始测试 %d 个服务器（每个服务器测试 2 个站点）...\r\n", serverCount);
+    AppendLog(logMsg);
+
+    HANDLE hThread = CreateThread(NULL, 0, TestAllServersThread, job, 0, NULL);
+    if (hThread) {
+        CloseHandle(hThread);
+    } else {
+        g_testing = FALSE;
+        if (hTestBtn) EnableWindow(hTestBtn, TRUE);
+        free(job->items);
+        free(job);
+        AppendLog("[测试] 无法创建测试线程\r\n");
+    }
+}
+
+LRESULT CALLBACK TestResultDialogProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) {
+    switch (uMsg) {
+        case WM_CREATE: {
+            char* text = (char*)((CREATESTRUCT*)lParam)->lpCreateParams;
+
+            int dlgW = Scale(760);
+            int dlgH = Scale(560);
+            int margin = Scale(15);
+            int btnW = Scale(100);
+            int btnH = Scale(30);
+
+            HWND hEdit = CreateWindow("EDIT", text,
+                WS_VISIBLE | WS_CHILD | WS_BORDER | WS_VSCROLL | WS_HSCROLL |
+                ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL,
+                margin, margin,
+                dlgW - margin * 2 - Scale(16), dlgH - margin * 3 - btnH,
+                hwnd, (HMENU)ID_TEST_RESULT_EDIT, NULL, NULL);
+            SendMessage(hEdit, WM_SETFONT, (WPARAM)hFontLog, TRUE);
+
+            HWND hOk = CreateWindow("BUTTON", "确定",
+                WS_VISIBLE | WS_CHILD | WS_TABSTOP | BS_DEFPUSHBUTTON,
+                (dlgW - btnW) / 2, dlgH - margin - btnH - Scale(8), btnW, btnH,
+                hwnd, (HMENU)ID_TEST_RESULT_OK, NULL, NULL);
+            SendMessage(hOk, WM_SETFONT, (WPARAM)hFontUI, TRUE);
+
+            SetFocus(hOk);
+            return 0;
+        }
+
+        case WM_COMMAND:
+            if (LOWORD(wParam) == ID_TEST_RESULT_OK) {
+                DestroyWindow(hwnd);
+                return 0;
+            }
+            break;
+
+        case WM_CLOSE:
+            DestroyWindow(hwnd);
+            return 0;
+    }
+    return DefWindowProc(hwnd, uMsg, wParam, lParam);
+}
+
+void ShowTestResultDialog(const char* text) {
+    int dlgW = Scale(760);
+    int dlgH = Scale(560);
+
+    RECT parentRect;
+    GetWindowRect(hMainWindow, &parentRect);
+    int x = parentRect.left + (parentRect.right - parentRect.left - dlgW) / 2;
+    int y = parentRect.top + (parentRect.bottom - parentRect.top - dlgH) / 2;
+
+    HWND hDlg = CreateWindowEx(
+        WS_EX_DLGMODALFRAME | WS_EX_TOPMOST,
+        "TestResultDialog",
+        "测速结果",
+        WS_POPUP | WS_CAPTION | WS_SYSMENU,
+        x, y, dlgW, dlgH,
+        hMainWindow,
+        NULL,
+        GetModuleHandle(NULL),
+        (LPVOID)text
+    );
+    if (!hDlg) return;
+
+    ShowWindow(hDlg, SW_SHOW);
+    UpdateWindow(hDlg);
+
+    EnableWindow(hMainWindow, FALSE);
+
+    MSG msg;
+    while (IsWindow(hDlg) && GetMessage(&msg, NULL, 0, 0)) {
+        if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE) {
+            PostMessage(hDlg, WM_COMMAND, ID_TEST_RESULT_OK, 0);
+            continue;
+        }
+        if (!IsDialogMessage(hDlg, &msg)) {
+            TranslateMessage(&msg);
+            DispatchMessage(&msg);
+        }
+    }
+
+    EnableWindow(hMainWindow, TRUE);
+    SetForegroundWindow(hMainWindow);
+    SetActiveWindow(hMainWindow);
 }
