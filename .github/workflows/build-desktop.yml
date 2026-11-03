@@ -164,10 +164,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          # 用较旧的 LTS 构建：PyInstaller 会把构建机上的系统库一起打包，
+          # 在最新 runner 上构建会让旧发行版因 glibc 过旧而无法运行。
+          - os: ubuntu-22.04
             arch: amd64
             with_gui: true
-          - os: ubuntu-24.04-arm
+          - os: ubuntu-22.04-arm
             arch: arm64
             with_gui: true
     steps:
@@ -191,8 +193,10 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y python3-gi python3-gi-cairo gir1.2-gtk-3.0 python3-pip
-          python3 -m pip install --break-system-packages --upgrade pip
-          python3 -m pip install --break-system-packages pyinstaller requests
+          python3 -m pip install --upgrade pip
+          # Ubuntu 24.04+ 受 PEP 668 限制需要 --break-system-packages，22.04 不需要
+          python3 -m pip install pyinstaller requests \
+            || python3 -m pip install --break-system-packages pyinstaller requests
           ICON=""
           if [ -f ech-workers-linux-gui-src/app_icon.png ]; then ICON="--icon=ech-workers-linux-gui-src/app_icon.png"; fi
           python3 -m PyInstaller --onefile --name ECHWorkersGUI --hidden-import=gi \
