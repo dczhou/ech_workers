@@ -51,8 +51,7 @@ jobs:
       - name: Package
         shell: bash
         run: |
-          cd dist/win
-          powershell Compress-Archive -Path * -DestinationPath ../../ECHWorkers-windows-amd64.zip -Force
+          powershell -Command "Compress-Archive -Path 'dist/win/*' -DestinationPath 'ECHWorkers-windows-amd64.zip' -Force"
 
       - name: Upload assets
         uses: softprops/action-gh-release@v2

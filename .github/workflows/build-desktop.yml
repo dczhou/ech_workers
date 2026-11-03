@@ -72,8 +72,8 @@ jobs:
       - name: Package
         shell: bash
         run: |
-          cd dist/windows
-          powershell Compress-Archive -Path * -DestinationPath ../../ECHWorkers-windows-amd64.zip -Force
+          # 用引号避免 bash 先把 * 展开成多个参数（Compress-Archive 会当成位置参数报错）
+          powershell -Command "Compress-Archive -Path 'dist/windows/*' -DestinationPath 'ECHWorkers-windows-amd64.zip' -Force"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -90,7 +90,7 @@ jobs:
         include:
           - os: macos-14          # Apple Silicon
             arch: arm64
-          - os: macos-13          # Intel
+          - os: macos-15-intel    # Intel
             arch: amd64
     steps:
       - uses: actions/checkout@v4
@@ -232,6 +232,9 @@ jobs:
   release:
     name: Publish Release
     needs: [windows, macos, linux]
+    # Windows / Linux 必须成功；macOS 若某个架构的 runner 不可用，
+    # 仍发布其余已构建好的产物，避免整次发布被卡死。
+    if: ${{ !cancelled() && needs.windows.result == 'success' && needs.linux.result == 'success' && needs.macos.result != 'cancelled' }}
     runs-on: ubuntu-latest
     steps:
       - name: Download all artifacts
