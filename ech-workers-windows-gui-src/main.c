@@ -15,7 +15,7 @@
 typedef BOOL (WINAPI *SetProcessDPIAwareFunc)(void);
 
 // 版本信息
-#define APP_VERSION "1.5"
+#define APP_VERSION "1.6"
 #define APP_TITLE "ECH Workers 客户端 v" APP_VERSION
 
 // 缓冲区大小定义

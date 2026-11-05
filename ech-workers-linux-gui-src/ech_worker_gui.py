@@ -78,7 +78,7 @@ def get_app_dir():
 
 class ECHWorkerGUI(Gtk.Window):
     def __init__(self):
-        Gtk.Window.__init__(self, title="ECH Worker GUI v1.5")
+        Gtk.Window.__init__(self, title="ECH Worker GUI v1.6")
         
         # 设置窗口初始大小，不设置最大大小限制，让窗口可以自由伸缩
         self.set_default_size(700, 500)  # 增大初始大小以容纳日志窗口
