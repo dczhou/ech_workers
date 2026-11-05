@@ -29,6 +29,15 @@ gcc -Wall -Wextra -std=c99 -finput-charset=UTF-8 -fexec-charset=GBK -Os -s ^
 
 或直接运行 `build.bat`。发布包由 [`.github/workflows/build-desktop.yml`](../.github/workflows/build-desktop.yml) 在线构建。
 
+## 反代 IP（ProxyIP）
+
+「高级选项 (可选)」中的 **反代IP(域名)** 对应命令行 `-pyip`：Worker 直连目标失败时，
+改用该地址回退连接（`客户端 → Worker → 反代 IP → 目标`）。
+
+- 支持 IPv4、IPv6（需用 `[]` 包裹）、域名；多个用英文逗号分隔；
+- 留空则由服务端 `_worker.js` 内置的 `PROXY_IP` 决定；
+- 每个服务器配置独立保存（写入 `config.ini` 的 `pyip=` 项）；「测试」按钮同样会带上它。
+
 ## 节点测速（测试按钮）
 
 「服务器管理」区域「删除」右侧的 **测试** 按钮会依次测试**所有已保存的服务器**，

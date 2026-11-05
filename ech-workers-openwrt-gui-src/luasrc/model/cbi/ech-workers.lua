@@ -59,6 +59,12 @@ o.default = "cf.090227.xyz"
 o.rmempty = true
 o.description = translate("Cloudflare 优选 IP 或域名，用于优化连接速度")
 
+-- 反代 IP（ProxyIP）
+o = s:option(Value, "proxy_ip", translate("反代 IP（ProxyIP，可选）"))
+o.placeholder = "例如 1.2.3.4、[2001:db8::1] 或 proxyip.example.com"
+o.rmempty = true
+o.description = translate("Worker 直连目标失败时用于回退连接的地址，支持 IPv4 / IPv6（需用 [] 包裹）/ 域名，多个用英文逗号分隔；留空则由服务端 _worker.js 内置的 PROXY_IP 决定")
+
 -- DoH 服务器
 o = s:option(Value, "dns", translate("DoH 服务器"))
 o.placeholder = "dns.alidns.com/dns-query"

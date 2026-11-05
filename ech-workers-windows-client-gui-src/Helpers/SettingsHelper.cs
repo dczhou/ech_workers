@@ -18,6 +18,7 @@ namespace EchWorkersManager.Helpers
                 registry.SetValue("Local", config.LocalAddress);
                 registry.SetValue("HttpPort", config.HttpProxyPort.ToString());
                 registry.SetValue("RoutingMode", config.RoutingMode);
+                registry.SetValue("ProxyIp", config.ProxyIp ?? "");
                 registry.Close();
             }
             catch { }
@@ -38,6 +39,7 @@ namespace EchWorkersManager.Helpers
                     string local = registry.GetValue("Local") as string;
                     string httpPort = registry.GetValue("HttpPort") as string;
                     string routingMode = registry.GetValue("RoutingMode") as string;
+                    string proxyIp = registry.GetValue("ProxyIp") as string;
 
                     if (!string.IsNullOrEmpty(domain)) config.Domain = domain;
                     if (!string.IsNullOrEmpty(ip)) config.IP = ip;
@@ -45,6 +47,8 @@ namespace EchWorkersManager.Helpers
                     if (!string.IsNullOrEmpty(local)) config.LocalAddress = local;
                     if (!string.IsNullOrEmpty(httpPort)) config.HttpProxyPort = int.Parse(httpPort);
                     if (!string.IsNullOrEmpty(routingMode)) config.RoutingMode = routingMode;
+                    // 反代 IP 允许为空（表示不指定），因此只在键存在时覆盖
+                    if (proxyIp != null) config.ProxyIp = proxyIp;
 
                     registry.Close();
                 }

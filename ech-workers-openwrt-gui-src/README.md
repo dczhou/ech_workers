@@ -81,6 +81,7 @@ OpenWrt LuCI 图形界面配置应用，用于管理 [ECH Workers](https://githu
 | 配置项 | 说明 | 默认值 |
 |--------|------|--------|
 | **优选 IP/域名** | Cloudflare CDN 优选地址 | `cf.090227.xyz` |
+| **反代 IP（ProxyIP，可选）** | Worker 直连目标失败时的回退地址，支持 IPv4 / IPv6（`[]` 包裹）/ 域名，多个用逗号分隔；留空用服务端内置值 | 空 |
 | **DoH 服务器** | DNS over HTTPS 服务器 | `dns.alidns.com/dns-query` |
 | **ECH 域名** | 用于获取 ECH 配置 | `cloudflare-ech.com` |
 

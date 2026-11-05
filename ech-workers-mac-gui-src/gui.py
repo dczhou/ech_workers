@@ -169,6 +169,7 @@ class ConfigManager:
             'ip': 'saas.sin.fan',
             'dns': 'dns.alidns.com/dns-query',
             'ech': 'cloudflare-ech.com',
+            'pyip': '',  # 反代 IP（ProxyIP，可选）
             'routing_mode': 'bypass_cn'  # 默认跳过中国大陆
         }
         self.servers.append(default_server)
@@ -244,6 +245,8 @@ class ProcessThread(QThread):
             cmd.extend(['-dns', self.config['dns']])
         if self.config.get('ech') and self.config['ech'] != 'cloudflare-ech.com':
             cmd.extend(['-ech', self.config['ech']])
+        if self.config.get('pyip'):
+            cmd.extend(['-pyip', self.config['pyip'].strip()])
         # 添加分流模式参数
         routing_mode = self.config.get('routing_mode', 'bypass_cn')
         if routing_mode:
@@ -424,6 +427,8 @@ class ServerTestThread(QThread):
             cmd.extend(["-dns", cfg['dns']])
         if cfg.get('ech'):
             cmd.extend(["-ech", cfg['ech']])
+        if cfg.get('pyip'):
+            cmd.extend(["-pyip", cfg['pyip'].strip()])
         return cmd
 
     @staticmethod
@@ -659,9 +664,15 @@ class MainWindow(QMainWindow):
         self.dns_edit.setPlaceholderText("例如: dns.alidns.com/dns-query")
         row1.addWidget(self.create_label_edit("DOH服务器:", self.dns_edit))
         advanced_layout.addLayout(row1)
+        row2 = QHBoxLayout()
+        row2.setSpacing(10)
         self.ech_edit = QLineEdit()
         self.ech_edit.setPlaceholderText("例如: cloudflare-ech.com")
-        advanced_layout.addWidget(self.create_label_edit("ECH域名:", self.ech_edit))
+        row2.addWidget(self.create_label_edit("ECH域名:", self.ech_edit))
+        self.pyip_edit = QLineEdit()
+        self.pyip_edit.setPlaceholderText("例如: 1.2.3.4 或 [2001:db8::1] 或 proxyip.example.com")
+        row2.addWidget(self.create_label_edit("反代IP(域名):", self.pyip_edit))
+        advanced_layout.addLayout(row2)
         advanced_group.setLayout(advanced_layout)
         layout.addWidget(advanced_group)
         
@@ -1333,6 +1344,7 @@ class MainWindow(QMainWindow):
             self.ip_edit.setText(server.get('ip', ''))
             self.dns_edit.setText(server.get('dns', ''))
             self.ech_edit.setText(server.get('ech', ''))
+            self.pyip_edit.setText(server.get('pyip', ''))
             # 加载分流模式
             routing_mode = server.get('routing_mode', 'bypass_cn')
             for i in range(self.routing_combo.count()):
@@ -1406,6 +1418,7 @@ class MainWindow(QMainWindow):
             server['ip'] = self.ip_edit.text()
             server['dns'] = self.dns_edit.text()
             server['ech'] = self.ech_edit.text()
+            server['pyip'] = self.pyip_edit.text().strip()
         # 保存分流模式
         routing_mode = self.routing_combo.currentData()
         if routing_mode:
@@ -1444,6 +1457,7 @@ class MainWindow(QMainWindow):
                     current_server['ip'] = self.ip_edit.text()
                     current_server['dns'] = self.dns_edit.text()
                     current_server['ech'] = self.ech_edit.text()
+                    current_server['pyip'] = self.pyip_edit.text().strip()
                     # 保存分流模式
                     routing_mode = self.routing_combo.currentData()
                     if routing_mode:

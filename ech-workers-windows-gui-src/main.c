@@ -67,6 +67,7 @@ int Scale(int x) {
 #define ID_IP_EDIT          1007
 #define ID_DNS_EDIT         1008
 #define ID_ECH_EDIT         1009
+#define ID_PYIP_EDIT        1010
 #define ID_START_BTN        1013
 #define ID_STOP_BTN         1014
 #define ID_CLEAR_LOG_BTN    1015
@@ -79,7 +80,7 @@ int Scale(int x) {
 // 全局变量
 HWND hMainWindow;
 HWND hServerCombo;
-HWND hServerEdit, hListenEdit, hTokenEdit, hIpEdit, hDnsEdit, hEchEdit;
+HWND hServerEdit, hListenEdit, hTokenEdit, hIpEdit, hDnsEdit, hEchEdit, hPyipEdit;
 HWND hStartBtn, hStopBtn, hLogEdit;
 HWND hTestBtn = NULL;
 volatile BOOL g_testing = FALSE;
@@ -103,6 +104,7 @@ typedef struct {
     char ip[MAX_SMALL_LEN];      
     char listen[MAX_SMALL_LEN];  
     char token[MAX_URL_LEN];
+    char pyip[MAX_SMALL_LEN];    // 反代 IP（ProxyIP，可选）
 } ServerConfig;
 
 // 全局服务器配置数组
@@ -882,6 +884,7 @@ void CreateControls(HWND hwnd) {
     innerY += lineHeight + lineGap;
 
     CreateLabelAndEdit(hwnd, "ECH域名:", margin + Scale(15), innerY, halfW, editH, ID_ECH_EDIT, &hEchEdit, FALSE);
+    CreateLabelAndEdit(hwnd, "反代IP(域名):", col2X, innerY, halfW, editH, ID_PYIP_EDIT, &hPyipEdit, FALSE);
 
     curY += group2H + Scale(15);
 
@@ -939,6 +942,7 @@ void InitDefaultServer() {
     strcpy(servers[0].ip, "");
     strcpy(servers[0].dns, "");
     strcpy(servers[0].ech, "");
+    strcpy(servers[0].pyip, "");
 }
 
 void RefreshServerCombo() {
@@ -1080,6 +1084,7 @@ void GetControlValues() {
     GetWindowText(hIpEdit, cfg->ip, sizeof(cfg->ip));
     GetWindowText(hDnsEdit, cfg->dns, sizeof(cfg->dns));
     GetWindowText(hEchEdit, cfg->ech, sizeof(cfg->ech));
+    GetWindowText(hPyipEdit, cfg->pyip, sizeof(cfg->pyip));
 }
 
 void SetControlValues() {
@@ -1092,6 +1097,7 @@ void SetControlValues() {
     SetWindowText(hIpEdit, cfg->ip);
     SetWindowText(hDnsEdit, cfg->dns);
     SetWindowText(hEchEdit, cfg->ech);
+    SetWindowText(hPyipEdit, cfg->pyip);
 }
 
 void StartProcess() {
@@ -1124,6 +1130,7 @@ void StartProcess() {
     if (strlen(cfg->ech) > 0 && strcmp(cfg->ech, "cloudflare-ech.com") != 0) {
         APPEND_ARG("-ech", cfg->ech);
     }
+    APPEND_ARG("-pyip", cfg->pyip);
 
     SECURITY_ATTRIBUTES sa = { sizeof(SECURITY_ATTRIBUTES), NULL, TRUE };
     HANDLE hRead, hWrite;
@@ -1269,7 +1276,8 @@ void SaveConfig() {
         fprintf(f, "token=%s\n", servers[i].token);
         fprintf(f, "ip=%s\n", servers[i].ip);
         fprintf(f, "dns=%s\n", servers[i].dns);
-        fprintf(f, "ech=%s\n\n", servers[i].ech);
+        fprintf(f, "ech=%s\n", servers[i].ech);
+        fprintf(f, "pyip=%s\n\n", servers[i].pyip);
     }
     
     fclose(f);
@@ -1332,6 +1340,8 @@ void LoadConfig() {
                 strncpy(srv->dns, val, MAX_SMALL_LEN - 1);
             } else if (strcmp(line, "ech") == 0) {
                 strncpy(srv->ech, val, MAX_SMALL_LEN - 1);
+            } else if (strcmp(line, "pyip") == 0) {
+                strncpy(srv->pyip, val, MAX_SMALL_LEN - 1);
             }
         }
     }
@@ -1451,6 +1461,7 @@ static int RunTestForServer(const ServerConfig* cfg, char* report, int reportSiz
     TEST_APPEND_ARG("-ip", cfg->ip);
     TEST_APPEND_ARG("-dns", cfg->dns);
     TEST_APPEND_ARG("-ech", cfg->ech);
+    TEST_APPEND_ARG("-pyip", cfg->pyip);
     #undef TEST_APPEND_ARG
 
     SECURITY_ATTRIBUTES sa = { sizeof(SECURITY_ATTRIBUTES), NULL, TRUE };

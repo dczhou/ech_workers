@@ -25,6 +25,11 @@ namespace EchWorkersManager.Services
             }
 
             string arguments = $"-f {config.Domain} -ip {config.IP} -token {config.Token} -l {config.LocalAddress}";
+            // 反代 IP（ProxyIP）：留空则不传，由服务端 _worker.js 内置的 PROXY_IP 决定
+            if (!string.IsNullOrWhiteSpace(config.ProxyIp))
+            {
+                arguments += $" -pyip {config.ProxyIp.Trim()}";
+            }
             
             workerProcess = new Process();
             workerProcess.StartInfo.FileName = echWorkersPath;

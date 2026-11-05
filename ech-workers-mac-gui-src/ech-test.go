@@ -170,8 +170,10 @@ func dialWSTest(cfg testNodeConfig, echBytes []byte) (*websocket.Conn, error) {
 }
 
 // testConnectMessage 构造与 handleTunnel 完全一致的隧道请求报文
-// （macOS 客户端不含 -pyip，因此不带反代 IP）
 func testConnectMessage(target string) string {
+	if proxyIP != "" {
+		return fmt.Sprintf("CONNECT:%s||%s", target, proxyIP)
+	}
 	return fmt.Sprintf("CONNECT:%s|", target)
 }
 

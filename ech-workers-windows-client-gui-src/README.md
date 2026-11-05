@@ -110,6 +110,16 @@ dotnet publish -c Release -r win-x64 --self-contained true -p:PublishSingleFile=
 2. **启动服务**: 点击"启动服务" → 自动启动代理并启用系统代理
 3. **开始上网**: 打开任何浏览器即可使用代理 ✅
 
+### 反代 IP（ProxyIP，可选）
+
+主界面的 **反代IP(域名)** 输入框对应命令行 `-pyip`：Worker 直连目标失败时，
+改用该地址回退连接（`客户端 → Worker → 反代 IP → 目标`）。
+
+- 支持 IPv4、IPv6（需用 `[]` 包裹，如 `[2001:db8::1]`）、域名；
+- 多个地址用英文逗号分隔，Worker 侧按列表依次尝试；
+- 留空则**不传** `-pyip`，由服务端 `_worker.js` 中内置的 `PROXY_IP` 决定；
+- 该值会保存在注册表 `HKCU\Software\EchWorkersManager` 的 `ProxyIp` 键下。
+
 ### 路由模式说明
 
 #### 🌍 全局代理

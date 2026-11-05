@@ -160,6 +160,7 @@ class ECHWorkerGUI(Gtk.Window):
             {"key": "ip", "label": "指定服务端 IP", "default": "", "required": True},
             {"key": "l", "label": "代理监听地址", "default": "127.0.0.1:30000", "required": False},
             {"key": "token", "label": "身份验证令牌", "default": "", "required": False},
+            {"key": "pyip", "label": "反代 IP（ProxyIP，可选）", "default": "", "required": False},
             {"key": "ignore_hosts", "label": "忽略的主机", "default": "localhost,127.0.0.1,::1,192.168.0.0/16,10.0.0.0/8,172.16.0.0/12", "required": False}
         ]
         
@@ -193,6 +194,8 @@ class ECHWorkerGUI(Gtk.Window):
             # 如果是ignore_hosts配置项，设置占位文本
             if config["key"] == "ignore_hosts":
                 entry.set_placeholder_text("使用逗号作为分隔")
+            elif config["key"] == "pyip":
+                entry.set_placeholder_text("例: 1.2.3.4 或 [2001:db8::1] 或 proxyip.example.com")
             
             grid.attach(entry, 1, i, 1, 1)
             # 修复：将这一行移到循环内部，确保每个配置项都被添加到entries字典中
@@ -480,7 +483,7 @@ class ECHWorkerGUI(Gtk.Window):
         cmd = [self.executable_path, "-test",
                "-test-urls", ",".join(u for u, _ in TEST_SITES),
                "-test-timeout", str(TEST_TIMEOUT_MS)]
-        for key in ("f", "ip", "token", "dns", "ech"):
+        for key in ("f", "ip", "token", "dns", "ech", "pyip"):
             value = (cfg.get(key) or "").strip()
             if value:
                 cmd.extend([f"-{key}", value])

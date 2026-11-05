@@ -73,6 +73,7 @@ namespace EchWorkersManager.Forms
             ((TextBox)this.Controls["txtToken"]).Text = config.Token;
             ((TextBox)this.Controls["txtLocal"]).Text = config.LocalAddress;
             ((TextBox)this.Controls["txtHttpPort"]).Text = config.HttpProxyPort.ToString();
+            ((TextBox)this.Controls["txtProxyIp"]).Text = config.ProxyIp ?? "";
             
             ComboBox cmbRouting = (ComboBox)this.Controls["cmbRouting"];
             int index = cmbRouting.Items.IndexOf(config.RoutingMode);
@@ -88,7 +89,7 @@ namespace EchWorkersManager.Forms
         {
             this.SuspendLayout();
             
-            this.ClientSize = new Size(500, 480);
+            this.ClientSize = new Size(500, 500);
             this.Text = "ECH Workers Manager";
             this.FormBorderStyle = FormBorderStyle.FixedDialog;
             this.MaximizeBox = false;
@@ -123,11 +124,15 @@ namespace EchWorkersManager.Forms
             AddLabel("HTTP代理端口:", 20, 170);
             AddTextBox("txtHttpPort", 130, 170, 340, "10809");
 
+            // 反代 IP（ProxyIP）
+            AddLabel("反代IP(域名):", 20, 200);
+            AddTextBox("txtProxyIp", 130, 200, 340, "");
+
             // Routing Mode
-            AddLabel("路由模式:", 20, 200);
+            AddLabel("路由模式:", 20, 230);
             ComboBox cmbRouting = new ComboBox();
             cmbRouting.Name = "cmbRouting";
-            cmbRouting.Location = new Point(130, 200);
+            cmbRouting.Location = new Point(130, 230);
             cmbRouting.Size = new Size(340, 20);
             cmbRouting.DropDownStyle = ComboBoxStyle.DropDownList;
             cmbRouting.Items.AddRange(new string[] { "全局模式", "绕过大陆", "直连模式" });
@@ -141,7 +146,7 @@ namespace EchWorkersManager.Forms
             Button btnStart = new Button();
             btnStart.Name = "btnStart";
             btnStart.Text = "启动服务";
-            btnStart.Location = new Point(130, 250);
+            btnStart.Location = new Point(130, 280);
             btnStart.Size = new Size(120, 40);
             btnStart.Font = new Font("Microsoft YaHei", 10F, FontStyle.Bold);
             btnStart.BackColor = Color.LightGreen;
@@ -151,7 +156,7 @@ namespace EchWorkersManager.Forms
             Button btnStop = new Button();
             btnStop.Name = "btnStop";
             btnStop.Text = "停止服务";
-            btnStop.Location = new Point(270, 250);
+            btnStop.Location = new Point(270, 280);
             btnStop.Size = new Size(120, 40);
             btnStop.Font = new Font("Microsoft YaHei", 10F, FontStyle.Bold);
             btnStop.BackColor = Color.LightCoral;
@@ -161,7 +166,7 @@ namespace EchWorkersManager.Forms
 
             Button btnSave = new Button();
             btnSave.Text = "保存配置";
-            btnSave.Location = new Point(400, 250);
+            btnSave.Location = new Point(400, 280);
             btnSave.Size = new Size(70, 40);
             btnSave.Click += BtnSave_Click;
             this.Controls.Add(btnSave);
@@ -170,7 +175,7 @@ namespace EchWorkersManager.Forms
             Label lblStatus = new Label();
             lblStatus.Name = "lblStatus";
             lblStatus.Text = "状态: 未运行\nHTTP代理: 未启动\n系统代理: 未启用\n路由模式: 绕过大陆";
-            lblStatus.Location = new Point(20, 310);
+            lblStatus.Location = new Point(20, 340);
             lblStatus.Size = new Size(450, 100);
             lblStatus.ForeColor = Color.Blue;
             lblStatus.Font = new Font("Microsoft YaHei", 9F);
@@ -179,7 +184,7 @@ namespace EchWorkersManager.Forms
             // Info Label
             Label lblInfo = new Label();
             lblInfo.Text = "💡 全局模式：代理所有(除内网)\n💡 绕过大陆：仅代理境外IP(除内网)\n💡 直连模式：不使用代理";
-            lblInfo.Location = new Point(20, 410);
+            lblInfo.Location = new Point(20, 440);
             lblInfo.Size = new Size(450, 60);
             lblInfo.ForeColor = Color.Green;
             lblInfo.Font = new Font("Microsoft YaHei", 8.5F);
@@ -270,6 +275,7 @@ namespace EchWorkersManager.Forms
             config.Token = ((TextBox)this.Controls["txtToken"]).Text;
             config.LocalAddress = ((TextBox)this.Controls["txtLocal"]).Text;
             config.HttpProxyPort = int.Parse(((TextBox)this.Controls["txtHttpPort"]).Text);
+            config.ProxyIp = ((TextBox)this.Controls["txtProxyIp"]).Text.Trim();
             config.RoutingMode = ((ComboBox)this.Controls["cmbRouting"]).SelectedItem.ToString();
             
             routingManager.SetRoutingMode(config.RoutingMode);

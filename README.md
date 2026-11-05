@@ -33,8 +33,31 @@ Worker 直连目标失败时改用该 IP 回退连接，链路为
 - 留空则使用服务端 `_worker.js` 中内置的 `PROXY_IP`；
 - 各平台 GUI 的对应设置项：**反代 IP（ProxyIP，可选）**，每个节点（Profile）独立保存。
 
-支持情况：命令行客户端（`-pyip`）、`_worker.js`、Android 客户端（已支持，见
-[ech-workers-android-gui-src/README.md](ech-workers-android-gui-src/README.md)）。
+### 各版本支持情况
+
+| 版本 | 设置项名称 | 位置 | 独立保存 |
+| --- | --- | --- | --- |
+| 命令行 | `-pyip` | 启动参数 | — |
+| Android | 反代 IP（ProxyIP，可选） | 主界面 | 每节点 |
+| Windows（C/Win32） | 反代IP(域名) | 高级选项 (可选) | 每服务器 |
+| macOS（PyQt5） | 反代IP(域名) | 高级选项 (可选) | 每服务器 |
+| Linux（GTK3） | 反代 IP（ProxyIP，可选） | 输入区 | 每配置 |
+| OpenWrt LuCI | 反代 IP（ProxyIP，可选） | 高级设置 | 单实例 |
+| Windows（C# Manager） | 反代IP(域名) | 主界面 | 单实例 |
+
+示例：
+
+```bash
+# IPv4
+ech-workers -f your-worker.workers.dev:443 -pyip 1.2.3.4
+# IPv6（必须用 [] 包裹）
+ech-workers -f your-worker.workers.dev:443 -pyip "[2a00:1098:2b::1:6815:5881]"
+# 域名，多个用英文逗号分隔（Worker 侧按顺序尝试）
+ech-workers -f your-worker.workers.dev:443 -pyip "proxyip.example.com,1.2.3.4"
+```
+
+> 桌面版 GUI 的「测试」按钮会把该设置一并传入测试进程，因此测速结果反映的
+> 就是带反代 IP 的真实链路。
 
 ## 节点测速（桌面版 GUI）
 

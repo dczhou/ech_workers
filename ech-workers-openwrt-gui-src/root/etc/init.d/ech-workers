@@ -105,7 +105,7 @@ stop_redsocks() {
 start_service() {
     config_load "$NAME"
     
-    local enabled server_addr listen_addr token best_ip dns ech_domain routing
+    local enabled server_addr listen_addr token best_ip proxy_ip dns ech_domain routing
     local transparent_proxy redir_port
     
     config_get enabled "config" "enabled" "0"
@@ -120,6 +120,7 @@ start_service() {
     config_get listen_addr "config" "listen_addr" "0.0.0.0:30001"
     config_get token "config" "token" ""
     config_get best_ip "config" "best_ip" ""
+    config_get proxy_ip "config" "proxy_ip" ""
     config_get dns "config" "dns" "dns.alidns.com/dns-query"
     config_get ech_domain "config" "ech_domain" "cloudflare-ech.com"
     config_get routing "config" "routing" "global"
@@ -141,6 +142,7 @@ start_service() {
     
     [ -n "$token" ] && procd_append_param command -token "$token"
     [ -n "$best_ip" ] && procd_append_param command -ip "$best_ip"
+    [ -n "$proxy_ip" ] && procd_append_param command -pyip "$proxy_ip"
     [ -n "$dns" ] && procd_append_param command -dns "$dns"
     [ -n "$ech_domain" ] && procd_append_param command -ech "$ech_domain"
     [ -n "$routing" ] && procd_append_param command -routing "$routing"

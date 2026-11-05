@@ -35,6 +35,7 @@ var (
 	token       string
 	dnsServer   string
 	echDomain   string
+	proxyIP     string // 反代 IP（ProxyIP）：Worker 直连目标失败时的回退地址
 	routingMode string // 分流模式: "global", "bypass_cn", "none"
 
 	echListMu sync.RWMutex
@@ -68,6 +69,7 @@ func init() {
 	flag.StringVar(&token, "token", "", "身份验证令牌")
 	flag.StringVar(&dnsServer, "dns", "dns.alidns.com/dns-query", "ECH 查询 DoH 服务器")
 	flag.StringVar(&echDomain, "ech", "cloudflare-ech.com", "ECH 查询域名")
+	flag.StringVar(&proxyIP, "pyip", "", "反代 IP（ProxyIP，可选）：Worker 直连目标失败时的回退地址，支持 IPv4/IPv6/域名，多个用逗号分隔")
 	flag.StringVar(&routingMode, "routing", "global", "分流模式: global(全局代理), bypass_cn(跳过中国大陆), none(不改变代理)")
 }
 
@@ -81,6 +83,10 @@ func main() {
 
 	if serverAddr == "" {
 		log.Fatal("必须指定服务端地址 -f\n\n示例:\n  ./client -l 127.0.0.1:1080 -f your-worker.workers.dev:443 -token your-token")
+	}
+
+	if proxyIP != "" {
+		log.Printf("[启动] 反代 IP（ProxyIP）: %s", proxyIP)
 	}
 
 	log.Printf("[启动] 正在获取 ECH 配置...")
@@ -1374,7 +1380,11 @@ func handleTunnel(conn net.Conn, target, clientAddr string, mode int, firstFrame
 	}
 
 	// 发送连接请求
+	// 协议格式：CONNECT:目标地址|首帧数据[|反代IP]
 	connectMsg := fmt.Sprintf("CONNECT:%s|%s", target, firstFrame)
+	if proxyIP != "" {
+		connectMsg = fmt.Sprintf("CONNECT:%s|%s|%s", target, firstFrame, proxyIP)
+	}
 	mu.Lock()
 	err = wsConn.WriteMessage(websocket.TextMessage, []byte(connectMsg))
 	mu.Unlock()

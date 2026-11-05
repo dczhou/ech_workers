@@ -70,6 +70,16 @@ cp ECH-gui/ech-worker.desktop ~/.local/share/applications/
 <img width="990" height="698" alt="image" src="https://github.com/user-attachments/assets/10cb1cb6-c3cc-42c5-bdb9-e93d23caf9e1" />
 
 
+### 反代 IP（ProxyIP）
+
+输入区的 **反代 IP（ProxyIP，可选）** 对应命令行 `-pyip`：Worker 直连目标失败时，
+改用该地址回退连接（`客户端 → Worker → 反代 IP → 目标`）。
+
+- 支持 IPv4、IPv6（需用 `[]` 包裹，如 `[2001:db8::1]`）、域名；
+- 多个地址用英文逗号分隔，Worker 侧按列表依次尝试；
+- 留空则由服务端 `_worker.js` 中内置的 `PROXY_IP` 决定；
+- 每个配置文件独立保存；「测试」按钮也会带上该设置。
+
 ### 节点测速（测试按钮）
 
 顶部配置栏「删除配置」右侧的 **测试** 按钮会依次测试**所有已保存的配置**，
