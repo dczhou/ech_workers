@@ -28,6 +28,37 @@ TEST_SITES = [
 ]
 TEST_TIMEOUT_MS = 15000
 
+# 批量 IP 测速目标（测试访问 YouTube 加载完成耗时及 Google 判定的地区代码）
+BATCH_TEST_URL = "https://www.youtube.com/"
+BATCH_TEST_TIMEOUT_MS = 20000
+
+
+def parse_batch_ip_list(text):
+    """解析多行 IP 输入：每行一个，去重并保留输入顺序，忽略空行与 # 注释"""
+    ips = []
+    seen = set()
+    for raw_line in text.splitlines():
+        ip = raw_line.strip()
+        if not ip or ip.startswith("#"):
+            continue
+        if ip not in seen:
+            seen.add(ip)
+            ips.append(ip)
+    return ips
+
+
+def parse_gl_output(text):
+    """解析行协议：GL<TAB><url><TAB><gl>"""
+    gl_map = {}
+    for line in text.splitlines():
+        if not line.startswith("GL\t"):
+            continue
+        parts = line.split("\t", 2)
+        if len(parts) < 3:
+            continue
+        gl_map[parts[1]] = parts[2].strip()
+    return gl_map
+
 
 def site_label(url):
     """把 URL 转成用于展示的简短标签"""
@@ -78,10 +109,10 @@ def get_app_dir():
 
 class ECHWorkerGUI(Gtk.Window):
     def __init__(self):
-        Gtk.Window.__init__(self, title="ECH Worker GUI v1.6")
+        Gtk.Window.__init__(self, title="ECH Worker GUI v1.7")
         
         # 设置窗口初始大小，不设置最大大小限制，让窗口可以自由伸缩
-        self.set_default_size(700, 500)  # 增大初始大小以容纳日志窗口
+        self.set_default_size(760, 500)  # 增大初始大小以容纳日志窗口与按钮栏
         self.set_border_width(20)
         
         # 存储当前运行的进程
@@ -138,6 +169,12 @@ class ECHWorkerGUI(Gtk.Window):
         self.test_button.set_tooltip_text("测试所有已保存配置的访问速度")
         self.test_button.connect("clicked", self.on_test_clicked)
         config_box.pack_start(self.test_button, False, False, 0)
+
+        # 批量测试多个服务端 IP 访问 YouTube 的速度与地区代码
+        self.batch_test_button = Gtk.Button(label="批量测试")
+        self.batch_test_button.set_tooltip_text("批量测试多个服务端 IP 访问 YouTube 的加载速度与谷歌地区代码")
+        self.batch_test_button.connect("clicked", self.on_batch_test_clicked)
+        config_box.pack_start(self.batch_test_button, False, False, 0)
         
         # 创建内容框
         content_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=15)
@@ -537,6 +574,7 @@ class ECHWorkerGUI(Gtk.Window):
 
         self._testing = True
         self.test_button.set_sensitive(False)
+        self.batch_test_button.set_sensitive(False)
 
         # 进度对话框
         dialog = Gtk.Dialog(title="节点测速", transient_for=self, flags=0)
@@ -570,6 +608,7 @@ class ECHWorkerGUI(Gtk.Window):
         def finish():
             self._testing = False
             self.test_button.set_sensitive(True)
+            self.batch_test_button.set_sensitive(True)
             dialog.destroy()
             self.show_test_results(result_holder["results"])
             return False
@@ -635,6 +674,230 @@ class ECHWorkerGUI(Gtk.Window):
         buffer.insert(buffer.get_end_iter(),
                       "\n测速由本程序直接发起（不经过系统代理/VPN 回环），真实使用时本地会有少量额外开销，"
                       "但配置之间的排序不受影响。\n若当前有其它 VPN/代理类应用在运行，测速结果不可比。\n")
+
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+        scroll.add(text_view)
+        box.pack_start(scroll, True, True, 0)
+        dialog.show_all()
+        dialog.run()
+        dialog.destroy()
+
+    # ==================== 批量 IP 测速 ====================
+
+    def run_one_batch_ip_test(self, base_cfg, ip):
+        """使用指定服务端 IP 测试访问 YouTube 的加载耗时与 Google 地区代码"""
+        fail = lambda msg: {
+            "ip": ip, "ok": False, "total_ms": -1, "status": 0, "gl": "", "err": msg
+        }
+        if not (base_cfg.get("f") or "").strip():
+            return fail("未配置服务器地址")
+
+        cmd = [
+            self.executable_path, "-test", "-test-gl",
+            "-test-urls", BATCH_TEST_URL,
+            "-test-timeout", str(BATCH_TEST_TIMEOUT_MS),
+        ]
+        for key in ("f", "token", "dns", "ech", "pyip"):
+            value = (base_cfg.get(key) or "").strip()
+            if value:
+                cmd.extend([f"-{key}", value])
+        cmd.extend(["-ip", ip])
+
+        try:
+            proc = subprocess.run(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=60,
+            )
+            out = proc.stdout.decode("utf-8", errors="replace")
+            sites = parse_test_output(out)
+            gl_map = parse_gl_output(out)
+            if not sites:
+                err_text = proc.stderr.decode("utf-8", errors="replace").strip()
+                return fail(err_text or "没有返回测试结果（ech-workers 可能不支持 -test-gl，请使用新版）")
+            site = sites[0]
+            return {
+                "ip": ip,
+                "ok": site["ok"],
+                "total_ms": site["total_ms"],
+                "status": site["status"],
+                "gl": gl_map.get(site["url"], ""),
+                "err": site["err"],
+            }
+        except subprocess.TimeoutExpired:
+            return fail("测试超时")
+        except FileNotFoundError:
+            return fail("找不到 ech-workers 可执行文件")
+        except Exception as e:
+            return fail(str(e))
+
+    def show_batch_ip_input_dialog(self):
+        """弹出多行文本输入框，按每行一个 IP 的形式输入待测试 IP 列表"""
+        dialog = Gtk.Dialog(title="批量测试 IP", transient_for=self, flags=0)
+        dialog.set_default_size(460, 340)
+        dialog.set_modal(True)
+        dialog.add_button("取消", Gtk.ResponseType.CANCEL)
+        dialog.add_button("确认", Gtk.ResponseType.OK)
+
+        box = dialog.get_content_area()
+        box.set_spacing(8)
+        box.set_margin_start(10)
+        box.set_margin_end(10)
+        box.set_margin_top(10)
+        box.set_margin_bottom(6)
+
+        prompt = Gtk.Label(label="请输入要测试的服务端 IP（每行一个，支持 IPv4 / IPv6 / IP:端口）：")
+        prompt.set_halign(Gtk.Align.START)
+        box.pack_start(prompt, False, False, 0)
+
+        text_view = Gtk.TextView()
+        text_view.set_monospace(True)
+        text_view.set_wrap_mode(Gtk.WrapMode.NONE)
+        text_buffer = text_view.get_buffer()
+
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+        scroll.set_shadow_type(Gtk.ShadowType.IN)
+        scroll.add(text_view)
+        box.pack_start(scroll, True, True, 0)
+
+        dialog.show_all()
+        text_view.grab_focus()
+
+        while True:
+            resp = dialog.run()
+            if resp != Gtk.ResponseType.OK:
+                dialog.destroy()
+                return None
+            start_it, end_it = text_buffer.get_bounds()
+            raw_text = text_buffer.get_text(start_it, end_it, True)
+            ips = parse_batch_ip_list(raw_text)
+            if ips:
+                dialog.destroy()
+                return ips
+            self.show_message("请至少输入一个有效的 IP")
+
+    def on_batch_test_clicked(self, widget):
+        """批量测试多个指定服务端 IP（后台线程，串行执行）"""
+        if getattr(self, "_testing", False):
+            return
+        if not os.path.exists(self.executable_path):
+            self.append_log("错误: 找不到可执行文件 ech-workers")
+            self.show_message("找不到 ech-workers 可执行文件，无法测试。\n请确保它与本程序放在同一目录。")
+            return
+
+        base_cfg = {
+            key: self.entries[key].get_text().strip()
+            for key in ("f", "token", "dns", "ech", "pyip")
+        }
+        if not base_cfg["f"]:
+            self.show_message("请先填写服务端地址")
+            return
+
+        ips = self.show_batch_ip_input_dialog()
+        if not ips:
+            return
+
+        self._testing = True
+        self.test_button.set_sensitive(False)
+        self.batch_test_button.set_sensitive(False)
+
+        dialog = Gtk.Dialog(title="批量测试", transient_for=self, flags=0)
+        dialog.set_default_size(380, 110)
+        dialog.set_modal(True)
+        dialog.add_button("取消", Gtk.ResponseType.CANCEL)
+        box = dialog.get_content_area()
+        label = Gtk.Label(label=f"正在测试 1/{len(ips)}：{ips[0]}")
+        label.set_margin_top(12)
+        label.set_margin_bottom(12)
+        box.add(label)
+        dialog.show_all()
+
+        result_holder = {"cancel": False, "results": []}
+
+        def on_response(dlg, resp):
+            result_holder["cancel"] = True
+        dialog.connect("response", on_response)
+
+        started_at = time.time()
+
+        def work():
+            total = len(ips)
+            for index, ip in enumerate(ips):
+                if result_holder["cancel"]:
+                    break
+                GLib.idle_add(label.set_text, f"正在测试 {index + 1}/{total}：{ip}")
+                res = self.run_one_batch_ip_test(base_cfg, ip)
+                result_holder["results"].append(res)
+            elapsed_sec = int(time.time() - started_at)
+            GLib.idle_add(finish, elapsed_sec)
+
+        def finish(elapsed_sec):
+            self._testing = False
+            self.test_button.set_sensitive(True)
+            self.batch_test_button.set_sensitive(True)
+            dialog.destroy()
+            self.show_batch_test_results(result_holder["results"], elapsed_sec, result_holder["cancel"])
+            return False
+
+        thread = threading.Thread(target=work)
+        thread.daemon = True
+        thread.start()
+
+    def show_batch_test_results(self, results, elapsed_sec, cancelled=False):
+        """展示批量 IP 测速结果（加载完成时间与 Google 地区代码）"""
+        def color(ok, total_ms):
+            if not ok or total_ms < 0:
+                return "#F44336"
+            if total_ms < 1500:
+                return "#4CAF50"
+            if total_ms <= 4000:
+                return "#FF9800"
+            return "#F44336"
+
+        ordered = sorted(
+            enumerate(results),
+            key=lambda pair: (0 if pair[1]["ok"] else 1, pair[1]["total_ms"] if pair[1]["ok"] else 0, pair[0]),
+        )
+        ok_cnt = sum(1 for r in results if r["ok"])
+        fail_cnt = len(results) - ok_cnt
+
+        dialog = Gtk.Dialog(title="批量测速结果", transient_for=self, flags=0)
+        dialog.set_default_size(680, 460)
+        dialog.add_button("确定", Gtk.ResponseType.OK)
+
+        box = dialog.get_content_area()
+        text_view = Gtk.TextView()
+        text_view.set_editable(False)
+        text_view.set_cursor_visible(False)
+        text_view.set_monospace(True)
+        buffer = text_view.get_buffer()
+
+        summary = f"目标：{BATCH_TEST_URL}\n共 {len(results)} 个 IP，成功 {ok_cnt} 个，失败 {fail_cnt} 个，用时 {elapsed_sec} 秒（按耗时从快到慢排序）"
+        if cancelled:
+            summary += "（已取消，仅显示已完成项）"
+        buffer.insert(buffer.get_end_iter(), summary + "\n\n")
+        buffer.insert(buffer.get_end_iter(), f"{'IP':<32}{'加载耗时':<18}{'地区'}\n")
+        buffer.insert(buffer.get_end_iter(), "-" * 64 + "\n")
+
+        for _, item in ordered:
+            ip = item["ip"]
+            if item["ok"]:
+                ms_text = f"{item['total_ms']} ms"
+                if item.get("status") and item["status"] != 200:
+                    ms_text += f" (HTTP {item['status']})"
+                gl_text = item.get("gl") or "未知"
+                line = f"{ip:<32}{ms_text:<18}{gl_text}\n"
+                tag_color = color(True, item["total_ms"])
+            else:
+                err = item.get("err") or "失败"
+                line = f"{ip:<32}失败：{err}\n"
+                tag_color = color(False, -1)
+
+            tag = buffer.create_tag(None, foreground=tag_color)
+            buffer.insert_with_tags(buffer.get_end_iter(), line, tag)
 
         scroll = Gtk.ScrolledWindow()
         scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)

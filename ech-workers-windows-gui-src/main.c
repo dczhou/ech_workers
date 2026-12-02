@@ -15,7 +15,7 @@
 typedef BOOL (WINAPI *SetProcessDPIAwareFunc)(void);
 
 // 版本信息
-#define APP_VERSION "1.6"
+#define APP_VERSION "1.7"
 #define APP_TITLE "ECH Workers 客户端 v" APP_VERSION
 
 // 缓冲区大小定义
@@ -74,8 +74,12 @@ int Scale(int x) {
 #define ID_LOG_EDIT         1016
 #define ID_AUTOSTART_CHECK  1018
 #define ID_SERVER_TEST      1019
+#define ID_SERVER_BATCH_TEST 1020
 #define ID_TEST_RESULT_EDIT 2020
 #define ID_TEST_RESULT_OK   2021
+#define ID_BATCH_EDIT       2030
+#define ID_BATCH_OK         2031
+#define ID_BATCH_CANCEL     2032
 
 // 全局变量
 HWND hMainWindow;
@@ -83,6 +87,7 @@ HWND hServerCombo;
 HWND hServerEdit, hListenEdit, hTokenEdit, hIpEdit, hDnsEdit, hEchEdit, hPyipEdit;
 HWND hStartBtn, hStopBtn, hLogEdit;
 HWND hTestBtn = NULL;
+HWND hBatchTestBtn = NULL;
 volatile BOOL g_testing = FALSE;
 HWND hAutoStartCheck;
 PROCESS_INFORMATION processInfo;
@@ -155,6 +160,10 @@ void TestAllServers();
 DWORD WINAPI TestAllServersThread(LPVOID lpParam);
 void ShowTestResultDialog(const char* text);
 LRESULT CALLBACK TestResultDialogProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam);
+LRESULT CALLBACK BatchIpDialogProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam);
+BOOL ShowBatchIpDialog(HWND parent, char* buffer, int bufferSize);
+void BatchTestIPs();
+DWORD WINAPI BatchTestThread(LPVOID lpParam);
 
 // 开机启动相关函数
 BOOL IsRunAsAdministrator();
@@ -243,6 +252,16 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     wcTest.hCursor = LoadCursor(NULL, IDC_ARROW);
     wcTest.hIcon = LoadIcon(NULL, IDI_APPLICATION);
     RegisterClass(&wcTest);
+
+    // 注册批量 IP 输入对话框窗口类
+    WNDCLASS wcBatch = {0};
+    wcBatch.lpfnWndProc = BatchIpDialogProc;
+    wcBatch.hInstance = hInstance;
+    wcBatch.lpszClassName = "BatchIpDialog";
+    wcBatch.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+    wcBatch.hCursor = LoadCursor(NULL, IDC_ARROW);
+    wcBatch.hIcon = LoadIcon(NULL, IDI_APPLICATION);
+    RegisterClass(&wcBatch);
 
     int winWidth = Scale(900);
     int winHeight = Scale(750);
@@ -624,6 +643,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
             char* resultText = (char*)lParam;
             g_testing = FALSE;
             if (hTestBtn) EnableWindow(hTestBtn, TRUE);
+            if (hBatchTestBtn) EnableWindow(hBatchTestBtn, TRUE);
             if (resultText) {
                 ShowTestResultDialog(resultText);
                 free(resultText);
@@ -734,6 +754,10 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
                     TestAllServers();
                     break;
 
+                case ID_SERVER_BATCH_TEST:
+                    BatchTestIPs();
+                    break;
+
                 case ID_START_BTN:
                     if (!isProcessRunning) {
                         GetControlValues();
@@ -821,11 +845,11 @@ void CreateControls(HWND hwnd) {
 
     hServerCombo = CreateWindow("COMBOBOX", "", 
         WS_VISIBLE | WS_CHILD | WS_TABSTOP | CBS_DROPDOWNLIST | CBS_HASSTRINGS | WS_VSCROLL,
-        innerX + Scale(110), innerY, Scale(350), Scale(200), 
+        innerX + Scale(110), innerY, Scale(260), Scale(200), 
         hwnd, (HMENU)ID_SERVER_COMBO, NULL, NULL);
     SendMessage(hServerCombo, WM_SETFONT, (WPARAM)hFontUI, TRUE);
 
-    int btnX = innerX + Scale(110) + Scale(360);
+    int btnX = innerX + Scale(110) + Scale(270);
     int btnW = Scale(70);
     int btnH = Scale(26);
     int btnGap = Scale(8);
@@ -846,6 +870,11 @@ void CreateControls(HWND hwnd) {
     hTestBtn = CreateWindow("BUTTON", "测试", WS_VISIBLE | WS_CHILD | WS_TABSTOP | BS_PUSHBUTTON,
         btnX + (btnW + btnGap) * 3, innerY, btnW, btnH, hwnd, (HMENU)ID_SERVER_TEST, NULL, NULL);
     SendMessage(hTestBtn, WM_SETFONT, (WPARAM)hFontUI, TRUE);
+
+    // 批量测试多个服务端 IP 访问 YouTube 的速度与地区代码
+    hBatchTestBtn = CreateWindow("BUTTON", "批量测试", WS_VISIBLE | WS_CHILD | WS_TABSTOP | BS_PUSHBUTTON,
+        btnX + (btnW + btnGap) * 4, innerY, Scale(82), btnH, hwnd, (HMENU)ID_SERVER_BATCH_TEST, NULL, NULL);
+    SendMessage(hBatchTestBtn, WM_SETFONT, (WPARAM)hFontUI, TRUE);
 
     curY += serverMgrH + Scale(15);
 
@@ -1611,6 +1640,7 @@ void TestAllServers() {
 
     g_testing = TRUE;
     if (hTestBtn) EnableWindow(hTestBtn, FALSE);
+    if (hBatchTestBtn) EnableWindow(hBatchTestBtn, FALSE);
 
     char logMsg[256];
     snprintf(logMsg, sizeof(logMsg), "[测试] 开始测试 %d 个服务器（每个服务器测试 2 个站点）...\r\n", serverCount);
@@ -1622,6 +1652,7 @@ void TestAllServers() {
     } else {
         g_testing = FALSE;
         if (hTestBtn) EnableWindow(hTestBtn, TRUE);
+        if (hBatchTestBtn) EnableWindow(hBatchTestBtn, TRUE);
         free(job->items);
         free(job);
         AppendLog("[测试] 无法创建测试线程\r\n");
@@ -1713,4 +1744,506 @@ void ShowTestResultDialog(const char* text) {
     EnableWindow(hMainWindow, TRUE);
     SetForegroundWindow(hMainWindow);
     SetActiveWindow(hMainWindow);
+}
+
+// ==================== 批量 IP 测速 ====================
+
+#define BATCH_TEST_URL        "https://www.youtube.com/"
+#define BATCH_TEST_TIMEOUT_MS 20000
+
+typedef struct {
+    char* buffer;
+    int bufferSize;
+    BOOL result;
+} BatchIpDialogData;
+
+typedef struct {
+    int index;
+    char ip[MAX_SMALL_LEN];
+    BOOL ok;
+    long totalMs;
+    int status;
+    char gl[32];
+    char err[512];
+} BatchIpResult;
+
+typedef struct {
+    ServerConfig baseCfg;
+    int count;
+    char** ips;
+} BatchTestJob;
+
+static BOOL HasAnyBatchIpLine(const char* text) {
+    if (!text) return FALSE;
+    const char* p = text;
+    while (*p) {
+        while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+        if (!*p) break;
+        if (*p == '#') {
+            while (*p && *p != '\n') p++;
+            continue;
+        }
+        return TRUE;
+    }
+    return FALSE;
+}
+
+LRESULT CALLBACK BatchIpDialogProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) {
+    BatchIpDialogData* pData;
+
+    switch (uMsg) {
+        case WM_CREATE: {
+            pData = (BatchIpDialogData*)((CREATESTRUCT*)lParam)->lpCreateParams;
+            SetWindowLongPtr(hwnd, GWLP_USERDATA, (LONG_PTR)pData);
+
+            int dlgW = Scale(480);
+            int dlgH = Scale(360);
+            int margin = Scale(15);
+            int btnW = Scale(88);
+            int btnH = Scale(30);
+            int labelH = Scale(22);
+
+            HWND hPrompt = CreateWindow("STATIC",
+                "请输入要测试的服务端 IP（每行一个，支持 IPv4 / IPv6 / IP:端口）：",
+                WS_VISIBLE | WS_CHILD,
+                margin, margin, dlgW - margin * 2 - Scale(10), labelH,
+                hwnd, NULL, NULL, NULL);
+            SendMessage(hPrompt, WM_SETFONT, (WPARAM)hFontUI, TRUE);
+
+            HWND hEdit = CreateWindow("EDIT", "",
+                WS_VISIBLE | WS_CHILD | WS_TABSTOP | WS_BORDER | WS_VSCROLL |
+                ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN,
+                margin, margin + labelH + Scale(6),
+                dlgW - margin * 2 - Scale(14), dlgH - margin * 3 - labelH - btnH - Scale(24),
+                hwnd, (HMENU)ID_BATCH_EDIT, NULL, NULL);
+            SendMessage(hEdit, WM_SETFONT, (WPARAM)hFontLog, TRUE);
+            SendMessage(hEdit, EM_SETLIMITTEXT, (WPARAM)(pData->bufferSize - 1), 0);
+
+            HWND hOK = CreateWindow("BUTTON", "确认",
+                WS_VISIBLE | WS_CHILD | WS_TABSTOP | BS_PUSHBUTTON,
+                dlgW - margin * 2 - btnW * 2 - Scale(14), dlgH - margin - btnH - Scale(14),
+                btnW, btnH,
+                hwnd, (HMENU)ID_BATCH_OK, NULL, NULL);
+            SendMessage(hOK, WM_SETFONT, (WPARAM)hFontUI, TRUE);
+
+            HWND hCancel = CreateWindow("BUTTON", "取消",
+                WS_VISIBLE | WS_CHILD | WS_TABSTOP | BS_PUSHBUTTON,
+                dlgW - margin - btnW - Scale(14), dlgH - margin - btnH - Scale(14),
+                btnW, btnH,
+                hwnd, (HMENU)ID_BATCH_CANCEL, NULL, NULL);
+            SendMessage(hCancel, WM_SETFONT, (WPARAM)hFontUI, TRUE);
+
+            SetFocus(hEdit);
+            return 0;
+        }
+
+        case WM_COMMAND:
+            pData = (BatchIpDialogData*)GetWindowLongPtr(hwnd, GWLP_USERDATA);
+            if (!pData) break;
+
+            switch (LOWORD(wParam)) {
+                case ID_BATCH_OK: {
+                    HWND hEdit = GetDlgItem(hwnd, ID_BATCH_EDIT);
+                    GetWindowText(hEdit, pData->buffer, pData->bufferSize);
+                    if (!HasAnyBatchIpLine(pData->buffer)) {
+                        MessageBox(hwnd, "请至少输入一个有效的 IP！", "提示", MB_OK | MB_ICONWARNING);
+                        SetFocus(hEdit);
+                        return 0;
+                    }
+                    pData->result = TRUE;
+                    DestroyWindow(hwnd);
+                    return 0;
+                }
+
+                case ID_BATCH_CANCEL:
+                    pData->result = FALSE;
+                    DestroyWindow(hwnd);
+                    return 0;
+            }
+            break;
+
+        case WM_CLOSE:
+            pData = (BatchIpDialogData*)GetWindowLongPtr(hwnd, GWLP_USERDATA);
+            if (pData) pData->result = FALSE;
+            DestroyWindow(hwnd);
+            return 0;
+    }
+
+    return DefWindowProc(hwnd, uMsg, wParam, lParam);
+}
+
+BOOL ShowBatchIpDialog(HWND parent, char* buffer, int bufferSize) {
+    BatchIpDialogData data;
+    data.buffer = buffer;
+    data.bufferSize = bufferSize;
+    data.result = FALSE;
+
+    int dlgW = Scale(480);
+    int dlgH = Scale(360);
+
+    RECT parentRect;
+    GetWindowRect(parent, &parentRect);
+    int x = parentRect.left + (parentRect.right - parentRect.left - dlgW) / 2;
+    int y = parentRect.top + (parentRect.bottom - parentRect.top - dlgH) / 2;
+
+    HWND hDlg = CreateWindowEx(
+        WS_EX_DLGMODALFRAME | WS_EX_TOPMOST,
+        "BatchIpDialog",
+        "批量测试 IP",
+        WS_POPUP | WS_CAPTION | WS_SYSMENU,
+        x, y, dlgW, dlgH,
+        parent,
+        NULL,
+        GetModuleHandle(NULL),
+        &data
+    );
+    if (!hDlg) return FALSE;
+
+    ShowWindow(hDlg, SW_SHOW);
+    UpdateWindow(hDlg);
+    EnableWindow(parent, FALSE);
+
+    MSG msg;
+    while (IsWindow(hDlg) && GetMessage(&msg, NULL, 0, 0)) {
+        // 多行输入框需要保留 Enter 换行，只拦截 Esc 取消
+        if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE) {
+            PostMessage(hDlg, WM_COMMAND, ID_BATCH_CANCEL, 0);
+            continue;
+        }
+        if (!IsDialogMessage(hDlg, &msg)) {
+            TranslateMessage(&msg);
+            DispatchMessage(&msg);
+        }
+    }
+
+    EnableWindow(parent, TRUE);
+    SetForegroundWindow(parent);
+    SetActiveWindow(parent);
+
+    return data.result;
+}
+
+static int CompareBatchIpResult(const void* a, const void* b) {
+    const BatchIpResult* ra = (const BatchIpResult*)a;
+    const BatchIpResult* rb = (const BatchIpResult*)b;
+    if (ra->ok != rb->ok) return ra->ok ? -1 : 1;
+    if (ra->ok && ra->totalMs != rb->totalMs) {
+        return (ra->totalMs < rb->totalMs) ? -1 : 1;
+    }
+    return (ra->index < rb->index) ? -1 : (ra->index > rb->index ? 1 : 0);
+}
+
+static void RunBatchTestForIP(const ServerConfig* baseCfg, const char* ip, BatchIpResult* out) {
+    out->ok = FALSE;
+    out->totalMs = -1;
+    out->status = 0;
+    out->gl[0] = 0;
+    out->err[0] = 0;
+    strncpy(out->ip, ip, sizeof(out->ip) - 1);
+    out->ip[sizeof(out->ip) - 1] = 0;
+
+    char exePath[MAX_PATH];
+    snprintf(exePath, sizeof(exePath), "%sech-workers.exe", g_exeDir);
+    if (GetFileAttributes(exePath) == INVALID_FILE_ATTRIBUTES) {
+        snprintf(out->err, sizeof(out->err), "未找到 ech-workers.exe");
+        return;
+    }
+
+    char cmdLine[MAX_CMD_LEN];
+    snprintf(cmdLine, sizeof(cmdLine),
+        "\"%s\" -test -test-gl -test-urls \"%s\" -test-timeout %d",
+        exePath, BATCH_TEST_URL, BATCH_TEST_TIMEOUT_MS);
+    #define BATCH_APPEND_ARG(flag, val) if (strlen(val) > 0) { strcat(cmdLine, " " flag " \""); strcat(cmdLine, val); strcat(cmdLine, "\""); }
+    BATCH_APPEND_ARG("-f", baseCfg->server);
+    BATCH_APPEND_ARG("-token", baseCfg->token);
+    BATCH_APPEND_ARG("-dns", baseCfg->dns);
+    BATCH_APPEND_ARG("-ech", baseCfg->ech);
+    BATCH_APPEND_ARG("-pyip", baseCfg->pyip);
+    BATCH_APPEND_ARG("-ip", ip);
+    #undef BATCH_APPEND_ARG
+
+    SECURITY_ATTRIBUTES sa = { sizeof(SECURITY_ATTRIBUTES), NULL, TRUE };
+    HANDLE hRead = NULL, hWrite = NULL;
+    if (!CreatePipe(&hRead, &hWrite, &sa, 0)) {
+        snprintf(out->err, sizeof(out->err), "无法创建管道");
+        return;
+    }
+    SetHandleInformation(hRead, HANDLE_FLAG_INHERIT, 0);
+
+    STARTUPINFO si = {0};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+    si.hStdOutput = hWrite;
+    si.hStdError = hWrite;
+    si.wShowWindow = SW_HIDE;
+
+    PROCESS_INFORMATION pi = {0};
+    BOOL started = CreateProcess(NULL, cmdLine, NULL, NULL, TRUE, CREATE_NO_WINDOW,
+                                 NULL, g_exeDir, &si, &pi);
+    CloseHandle(hWrite);
+
+    if (!started) {
+        CloseHandle(hRead);
+        snprintf(out->err, sizeof(out->err), "启动失败，错误代码: %lu", (unsigned long)GetLastError());
+        return;
+    }
+
+    char* raw = (char*)malloc(65536);
+    if (!raw) {
+        WaitForSingleObject(pi.hProcess, 60000);
+        CloseHandle(pi.hProcess);
+        CloseHandle(pi.hThread);
+        CloseHandle(hRead);
+        snprintf(out->err, sizeof(out->err), "内存不足");
+        return;
+    }
+    int rawLen = 0;
+    DWORD got = 0;
+    while (rawLen < 65535 &&
+           ReadFile(hRead, raw + rawLen, (DWORD)(65535 - rawLen), &got, NULL) && got > 0) {
+        rawLen += (int)got;
+    }
+    raw[rawLen] = 0;
+
+    WaitForSingleObject(pi.hProcess, 60000);
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+    CloseHandle(hRead);
+
+    char* ansi = (char*)malloc((size_t)rawLen * 3 + 16);
+    if (!ansi) {
+        free(raw);
+        snprintf(out->err, sizeof(out->err), "内存不足");
+        return;
+    }
+    Utf8ToAnsi(raw, ansi, rawLen * 3 + 16);
+    free(raw);
+
+    BOOL gotSite = FALSE;
+    char* line = strtok(ansi, "\r\n");
+    while (line) {
+        if (strncmp(line, "SITE\t", 5) == 0 && !gotSite) {
+            char* fields[8] = {0};
+            int nf = 0;
+            char* cur = line;
+            while (nf < 7) {
+                fields[nf++] = cur;
+                char* tab = strchr(cur, '\t');
+                if (!tab) break;
+                *tab = 0;
+                cur = tab + 1;
+            }
+            if (nf == 7) fields[7] = cur;
+            if (nf >= 7) {
+                gotSite = TRUE;
+                out->ok = (atoi(fields[2]) == 1);
+                out->totalMs = atol(fields[3]);
+                out->status = atoi(fields[6]);
+                if (fields[7]) {
+                    strncpy(out->err, fields[7], sizeof(out->err) - 1);
+                    out->err[sizeof(out->err) - 1] = 0;
+                }
+            }
+        } else if (strncmp(line, "GL\t", 3) == 0) {
+            char* tab1 = strchr(line + 3, '\t');
+            if (tab1) {
+                const char* glVal = tab1 + 1;
+                strncpy(out->gl, glVal, sizeof(out->gl) - 1);
+                out->gl[sizeof(out->gl) - 1] = 0;
+            }
+        }
+        line = strtok(NULL, "\r\n");
+    }
+
+    free(ansi);
+
+    if (!gotSite) {
+        snprintf(out->err, sizeof(out->err), "没有返回测试结果（请使用新版 ech-workers.exe）");
+    }
+}
+
+DWORD WINAPI BatchTestThread(LPVOID lpParam) {
+    BatchTestJob* job = (BatchTestJob*)lpParam;
+    BatchIpResult* results = (BatchIpResult*)calloc((size_t)job->count, sizeof(BatchIpResult));
+    if (!results) {
+        for (int i = 0; i < job->count; i++) free(job->ips[i]);
+        free(job->ips);
+        free(job);
+        PostMessage(hMainWindow, WM_SHOW_TEST_RESULT, 0, (LPARAM)NULL);
+        return 0;
+    }
+
+    DWORD startTick = GetTickCount();
+    int okCount = 0;
+    for (int i = 0; i < job->count; i++) {
+        results[i].index = i;
+        RunBatchTestForIP(&job->baseCfg, job->ips[i], &results[i]);
+        if (results[i].ok) okCount++;
+
+        char progress[1024];
+        if (results[i].ok) {
+            snprintf(progress, sizeof(progress),
+                     "[批量测试] %d/%d %s -> %ld ms  地区: %s\r\n",
+                     i + 1, job->count, results[i].ip, results[i].totalMs,
+                     results[i].gl[0] ? results[i].gl : "未知");
+        } else {
+            snprintf(progress, sizeof(progress),
+                     "[批量测试] %d/%d %s -> 失败: %s\r\n",
+                     i + 1, job->count, results[i].ip,
+                     results[i].err[0] ? results[i].err : "未知错误");
+        }
+        AppendLogAsync(progress);
+    }
+
+    DWORD elapsed = (GetTickCount() - startTick) / 1000;
+    qsort(results, (size_t)job->count, sizeof(BatchIpResult), CompareBatchIpResult);
+
+    int reportSize = 2048 + job->count * 768;
+    char* finalReport = (char*)malloc((size_t)reportSize);
+    if (finalReport) {
+        int used = snprintf(finalReport, (size_t)reportSize,
+            "目标：%s\r\n共 %d 个 IP，成功 %d 个，失败 %d 个，用时 %lu 秒（按耗时从快到慢排序）\r\n\r\n"
+            "%-30s  %-16s  %s\r\n"
+            "----------------------------------------------------------------\r\n",
+            BATCH_TEST_URL, job->count, okCount, job->count - okCount,
+            (unsigned long)elapsed, "IP", "加载耗时", "地区");
+
+        for (int i = 0; i < job->count && used < reportSize - 512; i++) {
+            if (results[i].ok) {
+                char msBuf[64];
+                if (results[i].status != 0 && results[i].status != 200) {
+                    snprintf(msBuf, sizeof(msBuf), "%ld ms (HTTP %d)", results[i].totalMs, results[i].status);
+                } else {
+                    snprintf(msBuf, sizeof(msBuf), "%ld ms", results[i].totalMs);
+                }
+                used += snprintf(finalReport + used, (size_t)(reportSize - used),
+                    "%-30s  %-16s  %s\r\n",
+                    results[i].ip, msBuf, results[i].gl[0] ? results[i].gl : "未知");
+            } else {
+                used += snprintf(finalReport + used, (size_t)(reportSize - used),
+                    "%-30s  失败: %s\r\n",
+                    results[i].ip, results[i].err[0] ? results[i].err : "未知错误");
+            }
+        }
+
+        if (!PostMessage(hMainWindow, WM_SHOW_TEST_RESULT, 0, (LPARAM)finalReport)) {
+            free(finalReport);
+        }
+    } else {
+        PostMessage(hMainWindow, WM_SHOW_TEST_RESULT, 0, (LPARAM)NULL);
+    }
+
+    free(results);
+    for (int i = 0; i < job->count; i++) free(job->ips[i]);
+    free(job->ips);
+    free(job);
+    return 0;
+}
+
+void BatchTestIPs() {
+    if (g_testing) return;
+
+    // 读取界面最新参数，但不覆盖当前配置的指定服务端 IP
+    GetControlValues();
+    ServerConfig* cur = GetCurrentServer();
+    if (!cur) return;
+
+    ServerConfig baseCfg = *cur;
+    if (strlen(baseCfg.server) == 0) {
+        MessageBox(hMainWindow, "请先填写服务地址", "提示", MB_OK | MB_ICONWARNING);
+        SetFocus(hServerEdit);
+        return;
+    }
+
+    char exePath[MAX_PATH];
+    snprintf(exePath, sizeof(exePath), "%sech-workers.exe", g_exeDir);
+    if (GetFileAttributes(exePath) == INVALID_FILE_ATTRIBUTES) {
+        MessageBox(hMainWindow, "未找到 ech-workers.exe，无法测试", "提示", MB_OK | MB_ICONWARNING);
+        return;
+    }
+
+    char* inputBuf = (char*)calloc(65536, 1);
+    if (!inputBuf) return;
+
+    if (!ShowBatchIpDialog(hMainWindow, inputBuf, 65536)) {
+        free(inputBuf);
+        return;
+    }
+
+    int cap = 32;
+    int count = 0;
+    char** ips = (char**)malloc(sizeof(char*) * (size_t)cap);
+    if (!ips) {
+        free(inputBuf);
+        return;
+    }
+
+    char* line = strtok(inputBuf, "\r\n");
+    while (line) {
+        while (*line == ' ' || *line == '\t') line++;
+        size_t len = strlen(line);
+        while (len > 0 && (line[len - 1] == ' ' || line[len - 1] == '\t')) {
+            line[--len] = 0;
+        }
+        if (len > 0 && line[0] != '#' && strchr(line, '"') == NULL) {
+            BOOL dup = FALSE;
+            for (int k = 0; k < count; k++) {
+                if (strcmp(ips[k], line) == 0) {
+                    dup = TRUE;
+                    break;
+                }
+            }
+            if (!dup) {
+                if (count >= cap) {
+                    cap *= 2;
+                    char** next = (char**)realloc(ips, sizeof(char*) * (size_t)cap);
+                    if (!next) break;
+                    ips = next;
+                }
+                char* copy = (char*)malloc(len + 1);
+                if (!copy) break;
+                memcpy(copy, line, len + 1);
+                ips[count++] = copy;
+            }
+        }
+        line = strtok(NULL, "\r\n");
+    }
+    free(inputBuf);
+
+    if (count == 0) {
+        free(ips);
+        MessageBox(hMainWindow, "没有有效的 IP 可测试", "提示", MB_OK | MB_ICONWARNING);
+        return;
+    }
+
+    BatchTestJob* job = (BatchTestJob*)malloc(sizeof(BatchTestJob));
+    if (!job) {
+        for (int i = 0; i < count; i++) free(ips[i]);
+        free(ips);
+        return;
+    }
+    job->baseCfg = baseCfg;
+    job->count = count;
+    job->ips = ips;
+
+    g_testing = TRUE;
+    if (hTestBtn) EnableWindow(hTestBtn, FALSE);
+    if (hBatchTestBtn) EnableWindow(hBatchTestBtn, FALSE);
+
+    char logMsg[256];
+    snprintf(logMsg, sizeof(logMsg), "[批量测试] 开始测试 %d 个 IP（目标: %s）...\r\n", count, BATCH_TEST_URL);
+    AppendLog(logMsg);
+
+    HANDLE hThread = CreateThread(NULL, 0, BatchTestThread, job, 0, NULL);
+    if (hThread) {
+        CloseHandle(hThread);
+    } else {
+        g_testing = FALSE;
+        if (hTestBtn) EnableWindow(hTestBtn, TRUE);
+        if (hBatchTestBtn) EnableWindow(hBatchTestBtn, TRUE);
+        for (int i = 0; i < count; i++) free(ips[i]);
+        free(ips);
+        free(job);
+        AppendLog("[批量测试] 无法创建测试线程\r\n");
+    }
 }

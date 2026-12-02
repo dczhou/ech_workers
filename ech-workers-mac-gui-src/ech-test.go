@@ -10,12 +10,14 @@ package main
 //  3. 输出为行协议（制表符分隔），便于 C / Python 两种 GUI 解析：
 //       ECH<TAB><ech_ms>
 //       SITE<TAB><url><TAB><ok><TAB><total_ms><TAB><ws_ms><TAB><ms><TAB><status><TAB><err>
+//       GL<TAB><url><TAB><gl>  （仅当启用 -test-gl 时输出）
 //     ok 为 1/0；失败时时间类字段为 -1；err 为中文短句（可能为空）。
 //  4. ws_ms 不含 ECH 公钥查询耗时（真实使用中 ECH 只在启动时查询一次），
-//     因此同一节点的不同站点之间 ws_ms 可比；total_ms = ws_ms + ms。
+//     因此同一节点的不同站点之间 ws_ms 可比；total_ms = ws_ms + ms（-test-gl 模式下为完整加载耗时）。
 
 import (
 	"bufio"
+	"compress/gzip"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -28,6 +30,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -39,19 +42,27 @@ var (
 	testMode      bool
 	testURLsArg   string
 	testTimeoutMs int
+	testExtractGL bool
 )
 
 func init() {
 	flag.BoolVar(&testMode, "test", false, "测试模式：依次测试各目标站点的访问速度后退出（不启动代理）")
 	flag.StringVar(&testURLsArg, "test-urls", "https://myip.ms/,https://whatismyipaddress.com/", "测试模式的目标站点列表，逗号分隔")
 	flag.IntVar(&testTimeoutMs, "test-timeout", 15000, "测试模式单站点超时（毫秒）")
+	flag.BoolVar(&testExtractGL, "test-gl", false, "测试模式：完整加载响应体并提取 Google/YouTube 判定的地区代码（GL）")
 }
 
 const (
 	testECHCacheTTL        = 5 * time.Minute
 	testWSHandshakeTimeout = 10 * time.Second
 	testPingInterval       = 10 * time.Second
+	testMaxBodyBytes       = 8 * 1024 * 1024
 	testUserAgent          = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+)
+
+var (
+	reYouTubeGL  = regexp.MustCompile(`"GL":"([A-Z]+)"`)
+	reLocationGL = regexp.MustCompile(`(?i)[?&]gl=([A-Z]{2})`)
 )
 
 // testNodeConfig 一次测速所需的节点配置
@@ -70,6 +81,7 @@ type siteTestResult struct {
 	WSMS    int64
 	TotalMS int64
 	Status  int
+	GL      string
 	Err     string
 }
 
@@ -157,7 +169,14 @@ func dialWSTest(cfg testNodeConfig, echBytes []byte) (*websocket.Conn, error) {
 			if serr != nil {
 				return nil, serr
 			}
-			return net.DialTimeout(network, net.JoinHostPort(ip, p), testWSHandshakeTimeout)
+			ipHost := ip
+			if userHost, userPort, splitErr := net.SplitHostPort(ip); splitErr == nil {
+				ipHost = userHost
+				p = userPort
+			} else {
+				ipHost = strings.TrimSuffix(strings.TrimPrefix(ip, "["), "]")
+			}
+			return net.DialTimeout(network, net.JoinHostPort(ipHost, p), testWSHandshakeTimeout)
 		}
 	}
 
@@ -257,8 +276,8 @@ func (c *wsTunnelConn) SetWriteDeadline(t time.Time) error { return c.ws.SetWrit
 
 // ======================== 测量 ========================
 
-// testOneSite 测量一次「节点 → 站点」：WSS 建连 → CONNECT 握手 → TLS → GET → 响应头
-func testOneSite(cfg testNodeConfig, targetURL string, timeoutMs int, echBytes []byte, dialFn testDialFunc) siteTestResult {
+// testOneSite 测量一次「节点 → 站点」：WSS 建连 → CONNECT 握手 → TLS → GET → 响应头（-test-gl 时继续读取完整响应体并提取地区代码）
+func testOneSite(cfg testNodeConfig, targetURL string, timeoutMs int, extractGL bool, echBytes []byte, dialFn testDialFunc) siteTestResult {
 	res := siteTestResult{MS: -1, WSMS: -1, TotalMS: -1}
 
 	if timeoutMs <= 0 {
@@ -334,7 +353,7 @@ func testOneSite(cfg testNodeConfig, targetURL string, timeoutMs int, echBytes [
 		}
 	}()
 
-	// 4) TLS + HTTP GET，计时到收到响应头（TTFB）
+	// 4) TLS + HTTP GET，默认计时到收到响应头（TTFB）；extractGL 时继续读取完整响应体并提取 GL
 	t1 := time.Now()
 	finish := func(e error) siteTestResult {
 		res.MS = time.Since(t1).Milliseconds()
@@ -342,7 +361,11 @@ func testOneSite(cfg testNodeConfig, targetURL string, timeoutMs int, echBytes [
 			res.Err = e.Error()
 		} else {
 			res.OK = true
-			res.TotalMS = res.WSMS + res.MS
+			if extractGL {
+				res.TotalMS = time.Since(t0).Milliseconds()
+			} else {
+				res.TotalMS = res.WSMS + res.MS
+			}
 		}
 		return res
 	}
@@ -375,8 +398,12 @@ func testOneSite(cfg testNodeConfig, targetURL string, timeoutMs int, echBytes [
 	if path == "" {
 		path = "/"
 	}
-	request := fmt.Sprintf("GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: %s\r\nAccept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",
-		path, u.Host, testUserAgent)
+	acceptEncoding := "identity"
+	if extractGL {
+		acceptEncoding = "gzip"
+	}
+	request := fmt.Sprintf("GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: %s\r\nAccept: */*\r\nAccept-Encoding: %s\r\nConnection: close\r\n\r\n",
+		path, u.Host, testUserAgent, acceptEncoding)
 	if _, werr := io.WriteString(rw, request); werr != nil {
 		if isTimeoutErr(werr) {
 			return finish(errors.New("请求超时"))
@@ -394,6 +421,29 @@ func testOneSite(cfg testNodeConfig, targetURL string, timeoutMs int, echBytes [
 	defer resp.Body.Close()
 
 	res.Status = resp.StatusCode
+	if extractGL {
+		var bodyReader io.Reader = resp.Body
+		if strings.EqualFold(resp.Header.Get("Content-Encoding"), "gzip") {
+			gz, gerr := gzip.NewReader(resp.Body)
+			if gerr != nil {
+				return finish(errors.New(testErrText("解压响应失败", gerr)))
+			}
+			defer gz.Close()
+			bodyReader = gz
+		}
+		body, readErr := io.ReadAll(io.LimitReader(bodyReader, testMaxBodyBytes))
+		if readErr != nil {
+			if isTimeoutErr(readErr) {
+				return finish(errors.New("读取响应超时"))
+			}
+			return finish(errors.New(testErrText("读取响应失败", readErr)))
+		}
+		if m := reYouTubeGL.FindSubmatch(body); len(m) >= 2 {
+			res.GL = string(m[1])
+		} else if m := reLocationGL.FindStringSubmatch(resp.Header.Get("Location")); len(m) >= 2 {
+			res.GL = strings.ToUpper(m[1])
+		}
+	}
 	return finish(nil)
 }
 
@@ -411,6 +461,9 @@ func runTestMode() int {
 		fmt.Printf("ECH\t-1\n")
 		for _, u := range urls {
 			printSiteLine(u, siteTestResult{MS: -1, WSMS: -1, TotalMS: -1, Err: "缺少服务端地址"})
+			if testExtractGL {
+				fmt.Printf("GL\t%s\t\n", sanitizeField(u))
+			}
 		}
 		return 2
 	}
@@ -429,17 +482,23 @@ func runTestMode() int {
 		fmt.Fprintf(os.Stderr, "%v\n", err)
 		for _, u := range urls {
 			printSiteLine(u, siteTestResult{MS: -1, WSMS: -1, TotalMS: -1, Err: err.Error()})
+			if testExtractGL {
+				fmt.Printf("GL\t%s\t\n", sanitizeField(u))
+			}
 		}
 		return 1
 	}
 
 	code := 0
 	for _, u := range urls {
-		res := testOneSite(cfg, u, testTimeoutMs, echBytes, dialWSTest)
+		res := testOneSite(cfg, u, testTimeoutMs, testExtractGL, echBytes, dialWSTest)
 		if !res.OK && code == 0 {
 			code = 1
 		}
 		printSiteLine(u, res)
+		if testExtractGL {
+			fmt.Printf("GL\t%s\t%s\n", sanitizeField(u), sanitizeField(res.GL))
+		}
 	}
 	return code
 }

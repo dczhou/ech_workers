@@ -9,9 +9,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag（例如 v1.6）'
+        description: 'Release tag（例如 v1.7）'
         required: true
-        default: 'v1.6'
+        default: 'v1.7'
         type: string
 
 permissions:
@@ -54,7 +54,7 @@ jobs:
         shell: bash
         run: |
           cat > dist/windows/README.txt <<'EOF'
-          ECH Workers Windows 客户端 v1.6
+          ECH Workers Windows 客户端 v1.7
 
           文件：
             ECHWorkersGUI.exe  图形界面（双击运行）
@@ -62,10 +62,11 @@ jobs:
 
           两个文件必须放在同一目录。
 
-          新增：服务器管理区域的「测试」按钮
-            一键测试所有已保存服务器的访问速度，每个服务器分别访问
-            https://myip.ms/（目标站未使用 Cloudflare CDN）
-            https://whatismyipaddress.com/（目标站使用 Cloudflare CDN）
+          新增：服务器管理区域的「测试」与「批量测试」按钮
+            「测试」：一键测试所有已保存服务器的访问速度，分别访问
+            https://myip.ms/ 与 https://whatismyipaddress.com/。
+            「批量测试」：输入多个服务端 IP（每行一个），逐个测速访问
+            https://www.youtube.com/ 的完整加载耗时与 Google 地区代码（GL）。
             结果只做展示，不会自动切换服务器。
           EOF
 
@@ -116,7 +117,7 @@ jobs:
         run: |
           mkdir -p dist/csharp
           cat > dist/csharp/README.txt <<'EOF'
-          ECH Workers Manager (C# 版) v1.6
+          ECH Workers Manager (C# 版) v1.7
 
           文件：
             EchWorkersManager.exe  图形界面（已内置 ech-workers 核心，单文件运行）
@@ -185,7 +186,7 @@ jobs:
       - name: Write README
         run: |
           cat > dist/mac/README.txt <<'EOF'
-          ECH Workers macOS 客户端 v1.6
+          ECH Workers macOS 客户端 v1.7
 
           文件：
             ECHWorkersGUI  图形界面
@@ -195,8 +196,10 @@ jobs:
             xattr -dr com.apple.quarantine ./ECHWorkersGUI
             xattr -dr com.apple.quarantine ./ech-workers
 
-          新增：「服务器管理」区域的「测试」按钮
-            一键测试所有已保存服务器的访问速度（myip.ms 与 whatismyipaddress.com），
+          新增：「服务器管理」区域的「测试」与「批量测试」按钮
+            「测试」：一键测试所有已保存服务器的访问速度（myip.ms 与 whatismyipaddress.com）。
+            「批量测试」：输入多个服务端 IP（每行一个），逐个测速访问 YouTube
+            的完整加载耗时与 Google 地区代码（GL）。
             结果只做展示，不会自动切换服务器。
           EOF
 
@@ -262,7 +265,7 @@ jobs:
       - name: Write README
         run: |
           cat > dist/linux/README.txt <<'EOF'
-          ECH Workers Linux 客户端 v1.6
+          ECH Workers Linux 客户端 v1.7
 
           文件：
             ECHWorkersGUI  图形界面（GTK3）
@@ -270,8 +273,10 @@ jobs:
 
           两个文件必须放在同一目录。
 
-          新增：顶部配置栏「删除配置」右侧的「测试」按钮
-            一键测试所有已保存配置的访问速度（myip.ms 与 whatismyipaddress.com），
+          新增：顶部配置栏「测试」与「批量测试」按钮
+            「测试」：一键测试所有已保存配置的访问速度（myip.ms 与 whatismyipaddress.com）。
+            「批量测试」：输入多个服务端 IP（每行一个），逐个测速访问 YouTube
+            的完整加载耗时与 Google 地区代码（GL）。
             结果只做展示，不会自动切换配置。
           EOF
 
@@ -309,7 +314,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ inputs.tag }}
-          name: ${{ inputs.tag }} —— 桌面版新增节点测速
+          name: ${{ inputs.tag }} —— 桌面版新增批量 IP 测速（YouTube 速度与地区代码）
           files: artifacts/*
           generate_release_notes: true
           draft: false

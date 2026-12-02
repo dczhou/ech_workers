@@ -11,6 +11,8 @@ import os
 import subprocess
 import threading
 import ipaddress
+import html
+import time
 from pathlib import Path
 
 # Windows 特殊处理
@@ -92,7 +94,7 @@ except ImportError:
     print("安装命令: pip3 install PyQt5")
     sys.exit(1)
 
-APP_VERSION = "1.6"
+APP_VERSION = "1.7"
 APP_TITLE = f"ECH Workers 客户端 v{APP_VERSION}"
 
 # 中国IP列表文件名（离线版本，放在程序目录）
@@ -383,6 +385,37 @@ TEST_SITES = [
 ]
 TEST_TIMEOUT_MS = 15000
 
+# 批量 IP 测速目标（测试访问 YouTube 加载完成耗时及 Google 判定的地区代码）
+BATCH_TEST_URL = "https://www.youtube.com/"
+BATCH_TEST_TIMEOUT_MS = 20000
+
+
+def parse_batch_ip_list(text):
+    """解析多行 IP 输入：每行一个，去重并保留输入顺序，忽略空行与 # 注释"""
+    ips = []
+    seen = set()
+    for raw_line in text.splitlines():
+        ip = raw_line.strip()
+        if not ip or ip.startswith("#"):
+            continue
+        if ip not in seen:
+            seen.add(ip)
+            ips.append(ip)
+    return ips
+
+
+def parse_gl_output(text):
+    """解析行协议：GL<TAB><url><TAB><gl>"""
+    gl_map = {}
+    for line in text.splitlines():
+        if not line.startswith("GL\t"):
+            continue
+        parts = line.split("\t", 2)
+        if len(parts) < 3:
+            continue
+        gl_map[parts[1]] = parts[2].strip()
+    return gl_map
+
 
 def site_label(url):
     """把 URL 转成用于展示的简短标签"""
@@ -507,6 +540,87 @@ class ServerTestThread(QThread):
         self.done.emit(results)
 
 
+class BatchIpTestThread(QThread):
+    """在后台依次用指定服务端 IP 列表测试访问 YouTube 的加载耗时与 Google 地区代码"""
+
+    progress = pyqtSignal(int, int, str)       # 已完成, 总数, 当前 IP
+    failed = pyqtSignal(str)
+    done = pyqtSignal(list, int, bool)         # [{'ip':..., 'ok':..., ...}], elapsed_sec, cancelled
+
+    def __init__(self, exe_path, base_cfg, ip_list, parent=None):
+        super().__init__(parent)
+        self.exe_path = exe_path
+        self.base_cfg = base_cfg
+        self.ip_list = ip_list
+        self._cancelled = False
+
+    def cancel(self):
+        self._cancelled = True
+
+    def _build_cmd(self, ip):
+        cmd = [
+            self.exe_path, "-test", "-test-gl",
+            "-test-urls", BATCH_TEST_URL,
+            "-test-timeout", str(BATCH_TEST_TIMEOUT_MS),
+        ]
+        if self.base_cfg.get('server'):
+            cmd.extend(["-f", self.base_cfg['server']])
+        if self.base_cfg.get('token'):
+            cmd.extend(["-token", self.base_cfg['token']])
+        if self.base_cfg.get('dns'):
+            cmd.extend(["-dns", self.base_cfg['dns']])
+        if self.base_cfg.get('ech'):
+            cmd.extend(["-ech", self.base_cfg['ech']])
+        if self.base_cfg.get('pyip'):
+            cmd.extend(["-pyip", self.base_cfg['pyip'].strip()])
+        cmd.extend(["-ip", ip])
+        return cmd
+
+    def run(self):
+        results = []
+        total = len(self.ip_list)
+        started_at = time.time()
+        for i, ip in enumerate(self.ip_list):
+            if self._cancelled:
+                break
+            self.progress.emit(i, total, ip)
+            try:
+                proc = subprocess.run(
+                    self._build_cmd(ip),
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    timeout=60,
+                    creationflags=(0x08000000 if sys.platform == 'win32' else 0),
+                )
+                out = proc.stdout.decode('utf-8', errors='replace')
+                sites = ServerTestThread._parse_output(out)
+                gl_map = parse_gl_output(out)
+                if not sites:
+                    err_text = proc.stderr.decode('utf-8', errors='replace').strip()
+                    msg = err_text or '没有返回测试结果（ech-workers 可能不支持 -test-gl，请使用新版）'
+                    results.append({'ip': ip, 'ok': False, 'total_ms': -1, 'status': 0, 'gl': '', 'err': msg})
+                else:
+                    site = sites[0]
+                    results.append({
+                        'ip': ip,
+                        'ok': site['ok'],
+                        'total_ms': site['total_ms'],
+                        'status': site['status'],
+                        'gl': gl_map.get(site['url'], ''),
+                        'err': site['err'],
+                    })
+            except subprocess.TimeoutExpired:
+                results.append({'ip': ip, 'ok': False, 'total_ms': -1, 'status': 0, 'gl': '', 'err': '测试超时'})
+            except FileNotFoundError:
+                self.failed.emit('找不到 ech-workers 可执行文件')
+                return
+            except Exception as e:
+                results.append({'ip': ip, 'ok': False, 'total_ms': -1, 'status': 0, 'gl': '', 'err': str(e)})
+
+        elapsed_sec = int(time.time() - started_at)
+        self.done.emit(results, elapsed_sec, self._cancelled)
+
+
 class MainWindow(QMainWindow):
     """主窗口"""
     
@@ -621,15 +735,19 @@ class MainWindow(QMainWindow):
         btn_rename.clicked.connect(self.rename_server)
         btn_delete = QPushButton("删除")
         btn_delete.clicked.connect(self.delete_server)
-        btn_test = QPushButton("测试")
-        btn_test.setToolTip("测试所有已保存服务器的访问速度")
-        btn_test.clicked.connect(self.test_all_servers)
+        self.btn_test = QPushButton("测试")
+        self.btn_test.setToolTip("测试所有已保存服务器的访问速度")
+        self.btn_test.clicked.connect(self.test_all_servers)
+        self.btn_batch_test = QPushButton("批量测试")
+        self.btn_batch_test.setToolTip("批量测试多个服务端 IP 访问 YouTube 的加载速度与谷歌地区代码")
+        self.btn_batch_test.clicked.connect(self.batch_test_ips)
         
         server_layout.addWidget(btn_new)
         server_layout.addWidget(btn_save)
         server_layout.addWidget(btn_rename)
         server_layout.addWidget(btn_delete)
-        server_layout.addWidget(btn_test)
+        server_layout.addWidget(self.btn_test)
+        server_layout.addWidget(self.btn_batch_test)
         server_layout.addStretch()
         server_group.setLayout(server_layout)
         layout.addWidget(server_group)
@@ -1564,6 +1682,9 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "提示", "没有可测试的服务器")
             return
 
+        self.btn_test.setEnabled(False)
+        self.btn_batch_test.setEnabled(False)
+
         progress = QProgressDialog("正在测试服务器...", "取消", 0, len(servers), self)
         progress.setWindowTitle("节点测速")
         progress.setWindowModality(Qt.WindowModal)
@@ -1578,11 +1699,15 @@ class MainWindow(QMainWindow):
             progress.setValue(index)
 
         def on_done(results):
+            self.btn_test.setEnabled(True)
+            self.btn_batch_test.setEnabled(True)
             progress.setValue(len(servers))
             progress.close()
             self._show_test_results(results)
 
         def on_failed(msg):
+            self.btn_test.setEnabled(True)
+            self.btn_batch_test.setEnabled(True)
             progress.close()
             QMessageBox.warning(self, "测试失败", msg)
 
@@ -1630,6 +1755,179 @@ class MainWindow(QMainWindow):
 
         dlg = QDialog(self)
         dlg.setWindowTitle("测速结果")
+        dlg.resize(680, 460)
+        layout = QVBoxLayout(dlg)
+        text = QTextEdit()
+        text.setReadOnly(True)
+        text.setHtml("".join(parts))
+        layout.addWidget(text)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok)
+        buttons.accepted.connect(dlg.accept)
+        layout.addWidget(buttons)
+        dlg.exec_()
+
+    def _show_batch_ip_input_dialog(self):
+        """弹出多行文本输入框，按每行一个 IP 的形式输入待测试 IP 列表"""
+        dlg = QDialog(self)
+        dlg.setWindowTitle("批量测试 IP")
+        dlg.resize(460, 360)
+        layout = QVBoxLayout(dlg)
+
+        label = QLabel("请输入要测试的服务端 IP（每行一个，支持 IPv4 / IPv6 / IP:端口）：")
+        layout.addWidget(label)
+
+        editor = QTextEdit()
+        editor.setAcceptRichText(False)
+        editor.setFont(QFont("Consolas", 11))
+        editor.setPlaceholderText("例如：\n104.16.1.1\n104.16.1.2:443\n2606:4700::1")
+        layout.addWidget(editor)
+
+        btn_layout = QHBoxLayout()
+        btn_layout.addStretch()
+        btn_cancel = QPushButton("取消")
+        btn_ok = QPushButton("确认")
+        btn_ok.setDefault(True)
+        btn_layout.addWidget(btn_cancel)
+        btn_layout.addWidget(btn_ok)
+        layout.addLayout(btn_layout)
+
+        selected_ips = []
+
+        def on_confirm():
+            ips = parse_batch_ip_list(editor.toPlainText())
+            if not ips:
+                QMessageBox.warning(dlg, "提示", "请至少输入一个有效的 IP")
+                editor.setFocus()
+                return
+            selected_ips.extend(ips)
+            dlg.accept()
+
+        btn_cancel.clicked.connect(dlg.reject)
+        btn_ok.clicked.connect(on_confirm)
+
+        if dlg.exec_() == QDialog.Accepted:
+            return selected_ips
+        return None
+
+    def batch_test_ips(self):
+        """批量测试多个服务端 IP 访问 YouTube 的速度与地区代码"""
+        exe_path = self.process_thread._find_executable() if self.process_thread else None
+        if not exe_path:
+            exe_path = ProcessThread({})._find_executable()
+        if not exe_path:
+            QMessageBox.warning(self, "提示",
+                                "找不到 ech-workers 可执行文件，无法测试。\n"
+                                "请确保它与本程序放在同一目录。")
+            return
+
+        current = self.get_control_values()
+        if not current or not (current.get('server') or '').strip():
+            QMessageBox.warning(self, "提示", "请先填写服务地址")
+            return
+
+        base_cfg = {
+            'server': current.get('server', '').strip(),
+            'token': current.get('token', '').strip(),
+            'dns': current.get('dns', '').strip(),
+            'ech': current.get('ech', '').strip(),
+            'pyip': current.get('pyip', '').strip(),
+        }
+
+        ips = self._show_batch_ip_input_dialog()
+        if not ips:
+            return
+
+        self.btn_test.setEnabled(False)
+        self.btn_batch_test.setEnabled(False)
+
+        progress = QProgressDialog("正在测试 IP...", "取消", 0, len(ips), self)
+        progress.setWindowTitle("批量测试")
+        progress.setWindowModality(Qt.WindowModal)
+        progress.setMinimumDuration(0)
+        progress.setValue(0)
+
+        worker = BatchIpTestThread(exe_path, base_cfg, ips, self)
+        self._batch_test_worker = worker
+
+        def on_progress(index, total, ip):
+            progress.setLabelText(f"正在测试 {index + 1}/{total}：{ip}")
+            progress.setValue(index)
+
+        def on_done(results, elapsed_sec, cancelled):
+            self.btn_test.setEnabled(True)
+            self.btn_batch_test.setEnabled(True)
+            progress.setValue(len(ips))
+            progress.close()
+            self._show_batch_test_results(results, elapsed_sec, cancelled)
+
+        def on_failed(msg):
+            self.btn_test.setEnabled(True)
+            self.btn_batch_test.setEnabled(True)
+            progress.close()
+            QMessageBox.warning(self, "测试失败", msg)
+
+        worker.progress.connect(on_progress)
+        worker.done.connect(on_done)
+        worker.failed.connect(on_failed)
+        progress.canceled.connect(worker.cancel)
+        worker.start()
+
+    def _show_batch_test_results(self, results, elapsed_sec, cancelled=False):
+        """展示批量 IP 测速结果（加载完成时间与 Google 地区代码）"""
+        def color(ok, total_ms):
+            if not ok or total_ms < 0:
+                return "#F44336"
+            if total_ms < 1500:
+                return "#4CAF50"
+            if total_ms <= 4000:
+                return "#FF9800"
+            return "#F44336"
+
+        ordered = sorted(
+            enumerate(results),
+            key=lambda pair: (0 if pair[1]['ok'] else 1, pair[1]['total_ms'] if pair[1]['ok'] else 0, pair[0]),
+        )
+        ok_cnt = sum(1 for r in results if r['ok'])
+        fail_cnt = len(results) - ok_cnt
+
+        parts = ['<div style="font-family:Consolas,Menlo,monospace;font-size:12px">']
+        summary = (
+            f'<p>目标：{html.escape(BATCH_TEST_URL)}<br>'
+            f'共 {len(results)} 个 IP，成功 {ok_cnt} 个，失败 {fail_cnt} 个，用时 {elapsed_sec} 秒（按耗时从快到慢排序）'
+        )
+        if cancelled:
+            summary += '（已取消，仅显示已完成项）'
+        summary += '</p>'
+        parts.append(summary)
+
+        parts.append(
+            '<table cellspacing="0" cellpadding="4" style="border-collapse:collapse;width:100%">'
+            '<tr style="border-bottom:1px solid #ccc;text-align:left">'
+            '<th>IP</th><th>加载耗时</th><th>地区</th></tr>'
+        )
+        for _, item in ordered:
+            ip_html = html.escape(item['ip'])
+            if item['ok']:
+                ms_text = f'{item["total_ms"]} ms'
+                if item.get('status') and item['status'] != 200:
+                    ms_text += f' (HTTP {item["status"]})'
+                gl_text = html.escape(item.get('gl') or '未知')
+                c = color(True, item['total_ms'])
+                parts.append(
+                    f'<tr><td>{ip_html}</td>'
+                    f'<td style="color:{c}"><b>{html.escape(ms_text)}</b></td>'
+                    f'<td style="color:{c}"><b>{gl_text}</b></td></tr>'
+                )
+            else:
+                err_html = html.escape(item.get('err') or '失败')
+                parts.append(
+                    f'<tr><td>{ip_html}</td>'
+                    f'<td colspan="2" style="color:#F44336">失败：{err_html}</td></tr>'
+                )
+        parts.append('</table></div>')
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle("批量测速结果")
         dlg.resize(680, 460)
         layout = QVBoxLayout(dlg)
         text = QTextEdit()
