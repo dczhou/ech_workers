@@ -144,7 +144,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-14          # Apple Silicon
+          - os: macos-15          # Apple Silicon
             arch: arm64
           - os: macos-15-intel    # Intel
             arch: amd64
@@ -298,7 +298,7 @@ jobs:
     needs: [windows, macos, linux, windows-csharp]
     # Windows / Linux 必须成功；macOS 若某个架构的 runner 不可用，
     # 仍发布其余已构建好的产物，避免整次发布被卡死。
-    if: ${{ !cancelled() && needs.windows.result == 'success' && needs.linux.result == 'success' && needs.macos.result != 'cancelled' }}
+    if: ${{ always() && !cancelled() && needs.windows.result == 'success' && needs.linux.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - name: Download all artifacts
